@@ -2,7 +2,7 @@ from fastapi import FastAPI
 
 from app.api import auth, datasets, users
 
-app = FastAPI(title="Intelligent Analytics Platform")
+app = FastAPI(title="Seller Grievance Agentic RAG API")
 
 app.include_router(auth.router)
 app.include_router(users.router)

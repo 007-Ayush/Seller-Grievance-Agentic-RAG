@@ -1,126 +1,84 @@
-# Intelligent Analytics Platform
+# Seller Grievance Agentic RAG
 
-An end-to-end backend application where users upload datasets, analyse their data, and get insights and ML-powered predictions through APIs. It is a lightweight, simplified take on an analytics platform, think a small Mixpanel-style service with ML predictions.
+An agentic retrieval-augmented generation (RAG) proof of concept that helps draft responses to seller
+grievances (account suspensions, fee disputes, prohibited-product removals). It reads versioned,
+clause-level chunks of public marketplace policy documents, cites the exact clause, version and
+effective date behind every claim, and abstains or escalates when the evidence is missing or
+conflicting. A human always stays in the loop: the agent drafts and cites, it never acts.
 
-**Status: planning - Week 1 in progress (learning project).** Nothing described below is built yet. Everything is planned.
+> **Disclaimer:** This is a proof of concept built on public seller-policy documents. It is decision
+> support only, not legal advice, and is not affiliated with or endorsed by Walmart.
 
-## What problem does it solve?
+**Status:** Week 1 starting; see [`plan.md`](plan.md).
 
-Imagine a business uploads its sales CSV with these columns:
+## What it does
 
-`Order ID`, `Product`, `Revenue`, `Customer ID`, `Order date`, `Region`
+- **Classifies** the grievance (suspension, fee dispute, prohibited product, product claim, other) and its urgency.
+- **Retrieves clauses** across versioned documents with hybrid search (dense + BM25, fused with RRF), with `doc_type` and `as_of` filters.
+- **Grades the evidence and drafts a cited answer**, checking coverage, cross-document conflicts and missing seller facts.
+- **Abstains or escalates** when there is no support or the sources conflict, and verifies each claim against its cited clause.
 
-The platform processes the file and answers questions through APIs:
-
-- What was the total revenue last month?
-- Which product generated the most revenue?
-- Which region has the highest sales?
-- Can we predict next month's sales?
-- Are there unusual drops or spikes in revenue?
-
-## Planned features
-
-| Feature | Description | Status |
-|---|---|---|
-| User management | Registration, login and authentication | Planned |
-| Dataset upload | Upload CSV files through APIs | Planned |
-| Data storage | Store dataset metadata and processed records in PostgreSQL | Planned |
-| Analytics | Generate aggregations, summaries and statistics | Planned |
-| Query APIs | Filter and retrieve dataset information | Planned |
-| ML predictions | Predict future values using trained ML models | Planned |
-| Background processing | Process large CSV files asynchronously | Planned |
-| Caching | Cache frequently requested analytics | Planned |
-| Model tracking | Track model versions and experiments | Planned |
-
-## Architecture (planned)
-
-A client talks to a FastAPI service that exposes REST endpoints for auth, datasets, analytics and predictions. FastAPI stores users, dataset metadata, processed records and model metadata in PostgreSQL. Heavy work (CSV processing, model training and inference) is handed to a background worker through a task queue. Redis serves as a cache for frequent analytics queries and as the queue broker. The ML layer covers forecasting and anomaly detection, with model and experiment tracking.
+## Agent flow
 
 ```mermaid
 flowchart LR
-    Client --> API["FastAPI (REST API)<br/>auth, datasets, analytics, predictions"]
-    API --> DB[("PostgreSQL<br/>users, dataset metadata,<br/>records, model metadata")]
-    API --> Cache[("Redis<br/>cache + queue broker")]
-    API -- enqueue task --> Queue["Task queue"]
-    Queue --> Worker["Background worker<br/>CSV processing,<br/>training / inference"]
-    Worker --> DB
-    Worker --> ML["ML layer<br/>forecasting + anomaly detection"]
-    ML --> Tracking["Model / experiment tracking"]
+    A[classify] --> B[decompose]
+    B --> C[retrieve loop]
+    C --> D[grade evidence]
+    D --> E{decide}
+    E -- gaps, retry --> C
+    E -- enough --> F[draft]
+    E -- no support / conflict --> G[abstain / escalate]
+    F --> H[verify]
 ```
 
-### Proposed stack
+## Systems compared
 
-> Proposed stack - may change as the project evolves.
+All three run on the same golden set; C runs 3 times per case because agent decisions vary.
 
-| Area | Choice |
+| System | What it does |
 |---|---|
-| API | FastAPI |
-| Database | PostgreSQL |
-| ORM and migrations | SQLAlchemy + Alembic |
-| Cache | Redis |
-| Task queue | Celery or similar |
-| Analytics | pandas / DuckDB |
-| Models | scikit-learn / statsmodels |
-| Tracking | MLflow-style experiment tracking |
-| Packaging | Docker Compose |
-| Testing | pytest |
+| **A: Basic RAG** | Fixed chunks, dense top-5, one-shot answer |
+| **B: Hybrid RAG** | Clause-aware chunks, BM25 + dense + RRF, version filter |
+| **C: Agentic RAG** | Decomposition, tool loop, evidence grading, abstain/escalate, citation verification |
 
-*To be refined: the full architecture explanation is a Week 1 deliverable.*
-
-## Roadmap
-
-### Week 1 deliverables
-
-- [ ] 1. Create a GitHub repository
-- [ ] 2. Set up a Python virtual environment
-- [ ] 3. Create a basic FastAPI application
-- [ ] 4. Connect FastAPI to PostgreSQL
-- [ ] 5. Create a `datasets` table
-- [ ] 6. Implement `GET /health` and `POST /datasets`
-- [ ] 7. Write a README explaining the architecture
-
-### Later weeks (tentative)
-
-Order and scope may change.
-
-- CSV upload and validation
-- Background processing
-- Analytics endpoints
-- Caching
-- Forecasting and anomaly detection, with backtesting against a naive baseline
-- Model and experiment tracking
-- Auth hardening
-- Docker and CI
-- Deployment
-
-## Learning goals
-
-- **Backend fundamentals:** REST design, authentication, database schema and migrations, async jobs, caching, testing.
-- **Data science practice:** exploratory data analysis, time-series forecasting, anomaly detection, honest evaluation with baselines and time-based splits, experiment tracking.
-- **Engineering habits:** configuration via environment variables, tests, documentation.
-
-## Project structure (planned)
-
-This is a suggestion, not a commitment. None of it exists yet.
+## Repo layout
 
 ```text
-intelligent-analytics-platform/
-├── app/
-│   ├── main.py
-│   ├── db.py
-│   ├── models.py
-│   ├── schemas.py
-│   └── routers/
-├── migrations/
-├── tests/
-├── docker-compose.yml
-└── README.md
+rag/            pure Python, no FastAPI imports
+  parsing/ chunking/ embedding/ retrieval/ generation/ agents/
+eval/           golden set, metrics, run results
+experiments/    one script or notebook per week
+data/           corpus/ (raw documents), qdrant/ and cache/ (local only)
+app/            Phase 1 secured backend (FastAPI)
+docs/archive/   archived docs from the earlier analytics-platform plan
+plan.md         the four-week plan
+SOURCES.md      URL, retrieval date and version for every document
 ```
+
+## Phase 1 backend
+
+`app/` is a FastAPI backend with JWT auth and owner-isolated datasets, Alembic migrations, 64 tests
+and CI. It is unchanged and will be wired in at the demo stage. See the
+[Phase 1 deep dive](docs/archive/phase-1/README.md).
 
 ## Getting started
 
-Getting started (coming in Week 1): setup instructions will be added as Week 1 progresses (virtual environment, PostgreSQL, running the API).
+These commands set up the Phase 1 backend, the only runnable part today:
 
-## License / notes
+```sh
+uv sync
+cp .env.example .env   # then set SECRET_KEY
+uv run alembic upgrade head
+uv run pytest
+```
 
-Personal learning project. Sample data will come from public datasets, and no private data will be stored in this repo.
+## Corpus
+
+Raw real documents are not committed (`data/corpus/real/` is gitignored). See
+[`data/corpus/README.md`](data/corpus/README.md) for how to add documents and
+[`SOURCES.md`](SOURCES.md) for where each one came from.
+
+## Plan
+
+See [`plan.md`](plan.md) for the goal, design, four-week schedule and definition of done.

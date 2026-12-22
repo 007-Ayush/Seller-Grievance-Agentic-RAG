@@ -5,3 +5,12 @@ __pycache__/
 *.pyc
 .DS_Store
 .vscode/
+.ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+data/corpus/real/*
+!data/corpus/real/.gitkeep
+data/qdrant/
+data/cache/
+eval/results/*
+!eval/results/.gitkeep

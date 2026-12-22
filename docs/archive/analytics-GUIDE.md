@@ -1,3 +1,5 @@
+> Archived: describes the earlier analytics-platform plan / Phase 1 backend. Kept for reference.
+
 # Implementation Guide
 
 This is the companion to `plan.md`. The plan says what you build and when. This guide says how: exact commands, code, and the reasoning behind each step.

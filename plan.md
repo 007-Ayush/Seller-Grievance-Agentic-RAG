@@ -1,519 +1,175 @@
-# Intelligent Analytics Platform: 12-Week Project Roadmap
+# Seller Grievance Agentic RAG: POC Plan
 
-Detailed step-by-step instructions live in [GUIDE.md](GUIDE.md).
+> **Status:** planning. Supersedes the earlier analytics plan (still in Git history).
+> **Approach:** RAG quality first. Scripts and notebooks before web server and workers.
+> **Disclaimer:** POC built on public seller-policy documents. Decision support only. Not legal advice. Not affiliated with or endorsed by Walmart.
 
-## Goal
+## 1. Goal
 
-Build a production-style backend application that allows users to upload datasets, analyse data, and generate ML-powered predictions through APIs.
+Given a seller's grievance (suspension, fee dispute, removed listing, prohibited product), the system:
+1. finds the applicable policy clauses across several documents,
+2. checks the evidence (gaps, conflicts, version changes),
+3. drafts a response with a citation on every claim,
+4. **abstains or escalates to a human** when the corpus does not cover the case.
 
-## Tech stack
+**Central question:** does an agentic retrieval flow beat plain RAG on accuracy, citation quality and correct abstention, and at what latency and cost?
 
-| Area | Tools |
+**Non-goals (POC):** deciding cases, taking actions for the seller, real seller data, Celery/Redis, Neo4j, multi-user deployment.
+
+## 2. Why agentic RAG (and not a bigger autonomous system)
+
+- Policy change is a data-freshness problem. It is solved by **versioned ingestion**, not by more autonomy.
+- A human stays in the loop. The agent drafts and cites. It never acts.
+- The agent still earns its place: decomposing a case, following cross-references, comparing versions, grading evidence, deciding when to stop or abstain.
+
+## 3. Three systems compared
+
+| Version | What it does |
 |---|---|
-| Language and API | Python, FastAPI, Pydantic |
-| Tooling | uv (`pyproject.toml`, `uv.lock`), Pytest, GitHub Actions |
-| Database | PostgreSQL (Homebrew), SQLAlchemy, Alembic |
-| Background work | Redis, Celery |
-| Data and ML | Pandas, Scikit-learn, MLflow |
-| Packaging | Docker, Docker Compose |
+| **A: Basic RAG** | Fixed chunks, dense top-5, one-shot answer |
+| **B: Hybrid RAG** | Clause-aware chunks, BM25 + dense + RRF, version filter |
+| **C: Agentic RAG** | Decomposition, tool loop, evidence grading, abstain/escalate, citation verification |
 
-## Pace and learning approach
+All three run on the same golden set. Version C runs 3 times per case because agent decisions vary.
 
-- Every week follows the same loop: predict, build the smallest thing, break it on purpose, explain it in the learning log, write the test.
-- Each week lists a "Learn this week" line. If you cannot explain those concepts aloud, the week is not done.
-- Tests are written every week, starting in Week 1. They are not saved for later.
-- Do not paste code you cannot explain.
+## 4. How it works (implementation design)
 
-## Progress tracker
+### 4.1 Ingestion (synchronous script)
+- Parse PDF/HTML with Docling. Keep headings and numbering.
+- **Clause-aware chunking:** one chunk per clause or sub-section, with the section path preserved. Long clauses are split with overlap. Each chunk keeps a `parent_id` (its section).
+- Embed with BGE (local) or OpenAI embeddings. Cache embeddings on disk keyed by chunk hash.
+- Store vectors in embedded Qdrant (`QdrantClient(path="data/qdrant")`, no Docker). Store BM25 index and chunk metadata in local files.
 
-Week 1 is in progress.
+**Chunk metadata:** `chunk_id, doc_id, doc_title, doc_type (agreement|policy|fees|appeal), source_url, version, effective_date, section_path, clause_ref, parent_id, text`.
 
-| Done | Week | Deliverable |
+### 4.2 Versioning (policy changes)
+- Re-ingesting a changed document adds a **new version**. Old versions are kept.
+- Retrieval defaults to the latest version. An `as_of` date can request the version in force at a past date.
+- Every citation shows doc, clause, version and effective date.
+- Demo: ingest an amendment, ask the same question with old and new `as_of`, show different answers.
+- Optional later: a watcher that flags changed source pages. It notifies only. It never acts.
+
+### 4.3 Retrieval
+- Dense search (Qdrant) + BM25 (`rank_bm25`), fused with RRF (k=60).
+- Metadata filters: `doc_type`, `version`/`as_of`.
+- Parent expansion: return the parent section for context when a clause is too short.
+- Optional: cross-encoder reranker if time allows.
+
+### 4.4 Agent (LangGraph)
+**State:** `case_text, classification, sub_questions, evidence[], conflicts[], missing_info[], iteration, decision, draft, citations[], trace[]`.
+
+**Nodes:**
+1. `classify`: grievance type (suspension, fee dispute, prohibited product, product claim, other) and urgency.
+2. `decompose`: 1-4 sub-questions (applicable rule, deadline, process, required evidence).
+3. `retrieve` (tool loop).
+4. `grade_evidence`: per sub-question relevance, coverage, conflicts between documents, missing facts from the seller.
+5. `decide`: **enough** goes to draft; **gaps and iteration < 3** goes back to retrieve with a rewritten query; **no support or conflict** goes to abstain/escalate.
+6. `draft`: response with steps, deadlines and a citation per claim.
+7. `verify`: check every claim against its cited clause. Unsupported claims are removed or flagged.
+
+**Tools:**
+- `search_documents(query, doc_type?, as_of?)`
+- `open_document(doc_id, section?)`
+- `find_in_document(doc_id, term)`
+- `get_clause(doc_id, clause_ref)`: follows "see Section X" cross-references
+- `list_versions(doc_id)`
+
+**Guards:** max 3 retrieval iterations, token cap per case, temperature 0, prompts stored as versioned files in `rag/agents/prompts/`.
+
+**Output (JSON):** `classification, applicable_clauses[], answer, steps[], citations[], missing_info[], conflicts[], confidence, escalate (bool), trace`.
+
+### 4.5 Evaluation (first-class)
+**Golden set (25-30 synthetic grievances, written by you):**
+- ~15 answerable, ~6 partial (missing seller facts), ~5 out-of-scope, ~3 version-change cases.
+- Each case has: expected clauses, expected outcome (answer / partial / abstain), notes.
+
+**Metrics:** Recall@5, MRR, citation precision and recall (clause level), abstention accuracy, faithfulness (LLM judge, spot-checked by hand), latency, tokens and cost per case.
+
+**Output:** a results table of A vs B vs C, plus an honest write-up even if C does not win.
+
+## 5. Repo layout
+
+```
+rag/            pure Python, no FastAPI imports
+  parsing/ chunking/ embedding/ retrieval/ generation/ agents/
+eval/           golden set, metrics, run results
+experiments/    one script or notebook per week
+data/corpus/    GITIGNORED raw documents
+data/qdrant/    GITIGNORED vector store
+SOURCES.md      committed: URL, retrieval date, version for every document
+app/            existing Phase 1 backend (untouched until the demo wrapper)
+```
+
+## 6. Four-week plan (10-12 hrs/week)
+
+- [ ] **Week 1: Corpus and hybrid retrieval**
+  - [ ] Collect documents (section 7), write `SOURCES.md`, gitignore `data/`
+  - [ ] Parse and clause-chunk; inspect chunks by hand
+  - [ ] Embeddings + embedded Qdrant + BM25 + RRF
+  - [ ] CLI: `python -m rag.search "question"` prints top clauses with version and score
+- [ ] **Week 2: Golden set and baseline**
+  - [ ] Write 25-30 synthetic grievances with expected clauses
+  - [ ] Implement metrics; run Version A and Version B
+  - [ ] Record baseline numbers in `eval/results/`
+- [ ] **Week 3: Agent**
+  - [ ] LangGraph graph, tools, evidence grading, abstain/escalate, drafting
+  - [ ] Citation verification
+  - [ ] Trace log of every step
+- [ ] **Week 4: Compare and demo**
+  - [ ] Run A/B/C (C three times), write results table and analysis
+  - [ ] Versioning demo with an amendment document
+  - [ ] Small Streamlit (or FastAPI + HTML) demo: case input, answer, sources, step trace
+  - [ ] Final README with architecture diagram and results
+
+**Deferred (after the demo):** Celery ingestion, Redis cache, rate limiting, Docker deployment, Neo4j/Elasticsearch, reranker tuning, wiring into the Phase 1 auth/multi-user backend.
+
+## 7. Documents to collect
+
+**Rules:** download by hand (no crawler); check each site's terms first; confirm the Seller Agreement PDF is the public version; keep raw files out of Git (`data/corpus/` is gitignored); record every URL, retrieval date and version in `SOURCES.md`; public documents only. No internal SOPs, review criteria, tickets or real seller data, even paraphrased. All links below are unverified: confirm each one exists and allows reuse before you rely on it.
+
+**Must-have (5-6 documents is enough for the demo):**
+
+| # | Document | Why it matters |
 |---|---|---|
-| [ ] | Week 1 (in progress) | FastAPI + PostgreSQL setup, first migration, first tests |
-| [ ] | Week 2 | Authentication and CRUD APIs |
-| [ ] | Week 3 | Database design, pagination, broader tests, minimal CI |
-| [ ] | Week 4 | CSV ingestion pipeline (heavy week) |
-| [ ] | Week 5 | Analytics APIs |
-| [ ] | Week 6 | Redis + Celery background processing (heavy week) |
-| [ ] | Week 7 | Docker + caching |
-| [ ] | Week 8 | Sales prediction model |
-| [ ] | Week 9 | MLflow + model serving |
-| [ ] | Week 10 | Deployment and logging |
-| [ ] | Week 11 | Testing and documentation |
-| [ ] | Week 12 | Final portfolio-ready project |
+| 1 | Walmart Marketplace Seller Agreement (PDF) | Core rules; suspension/termination clauses; cross-references |
+| 2 | Marketplace Terms of Use (PDF) | General terms; overlaps with the agreement (conflict testing) |
+| 3 | Appeal an account suspension (Seller Help) | Appeal steps and deadlines |
+| 4 | WFS seller suspension and termination | Second suspension source; compare with #3 |
+| 5 | Prohibited products policy pages (pick 2-3: product claims, resold products, home goods) | Listing-removal grievances |
+| 6 | WFS fees | Fee-dispute grievances (tables, amounts) |
 
-## Buffer and scope
+**Nice to have (add if easily accessible):** Seller Performance Standards; Returns/refund policy for Marketplace sellers; Intellectual property / Brand Portal claims policy; Referral fee (commission) schedule; Prohibited seller activities or trust and safety policy; Shipping/delivery requirements.
 
-- Week 4 (CSV ingestion) and Week 6 (Celery) are heavy weeks. They may spill over, so use the buffer.
-- If you fall behind, cut MLflow and model-serving extras before you cut tests or docs.
-- A polished backend beats an unfinished platform with too many technologies.
-- Priorities, in order: a reliable upload-to-analytics backend, background processing, Docker deployment. Treat MLflow and model serving as the final extension.
+**Fallback if you cannot access or reuse real documents: synthetic corpus**
+- Create 5-6 documents for a fictional "Acme Marketplace": seller agreement (numbered sections with cross-references), appeals policy (with deadlines), fee schedule (tables), prohibited products policy, performance standards, suspension policy.
+- Use the same structure and style as real policies.
+- Plant deliberate challenges: a cross-reference, a conflict between two documents, a term defined in one document and used in another, a gap that no document covers.
+- Write v2 of the appeals policy and fee schedule (changed deadlines or amounts) for the versioning demo.
+- **Never fabricate "updated versions" of real Walmart documents.** For the real corpus, simulate change with a clearly labelled synthetic amendment document.
 
----
+**Recommended mix:** 4-6 real public documents + 2-3 synthetic documents (an amendment and a v2 policy) for versioning.
 
-## Phase 1: Backend foundations
+## 8. Tech stack
 
-### Week 1: Project setup and database integration
+Python 3.12, uv, LangGraph, Docling, Qdrant (embedded), `rank_bm25`, BGE or OpenAI embeddings, OpenAI (or Ollama) for the LLM, Langfuse or JSON trace logs, pytest and Ruff (already configured). Streamlit for the demo UI. Pin versions and read current docs before each week. LLM keys live in `.env` only.
 
-**Goal:** A running FastAPI app connected to a Homebrew PostgreSQL database, with a first migration and tests.
+## 9. Definition of done
 
-**Learn this week:** ASGI and uvicorn, SQLAlchemy sessions, FastAPI dependency injection, migrations versus `create_all`.
+- [ ] Documents ingested with version metadata; `SOURCES.md` complete
+- [ ] Golden set of 25+ cases with metrics and baseline numbers
+- [ ] A, B, C compared on the same set; C run 3 times
+- [ ] Versioning demo works (old and new `as_of` give different, cited answers)
+- [ ] Agent abstains correctly on out-of-scope cases
+- [ ] Every answer shows clause-level citations and a step trace
+- [ ] README with architecture, results and honest limitations
 
-**Tasks**
+## 10. Risks
 
-- [ ] Create the GitHub repository.
-- [ ] Initialise the project with uv (`pyproject.toml`, `uv.lock`) instead of venv + pip.
-- [ ] Set up the FastAPI application.
-- [ ] Install PostgreSQL with Homebrew (no Docker for Postgres yet) and configure the connection through `.env`.
-- [ ] Set up SQLAlchemy and a `get_db` dependency.
-- [ ] Create the initial `Dataset` model.
-- [ ] Set up Alembic and create the first migration.
-- [ ] Implement the health-check endpoint.
-- [ ] Add Pydantic request and response schemas.
-- [ ] Write pytest tests: a `/health` test and a dataset-create test.
-
-**APIs**
-
-Datasets are not authenticated yet. Ownership arrives in Week 2.
-
-```text
-GET  /health
-POST /datasets
-GET  /datasets
-GET  /datasets/{dataset_id}
-```
-
-**Day-by-day**
-
-| Day | Focus |
+| Risk | Mitigation |
 |---|---|
-| 1 | Skeleton, uv, FastAPI, `/health`, first pytest |
-| 2 | Homebrew Postgres, `.env` config, DB connection |
-| 3 | SQLAlchemy `Dataset` model, sessions, `get_db` dependency |
-| 4 | Alembic setup and first migration |
-| 5 | Pydantic schemas, `POST /datasets` and `GET /datasets` |
-| 6 | Tests with a test DB, `GET /datasets/{id}` |
-| 7 | README architecture section and learning log |
-
-**Deliverable:** Running FastAPI application connected to PostgreSQL, with an Alembic-managed `datasets` table and passing tests.
-
-### Week 2: Authentication and CRUD
-
-**Goal:** Users can register, log in, and manage only their own datasets.
-
-**Learn this week:** Password hashing, JWT structure and expiry, FastAPI auth dependencies, 401 versus 403.
-
-**Tasks**
-
-- [ ] Implement user registration and login.
-- [ ] Hash passwords.
-- [ ] Implement JWT authentication.
-- [ ] Add authentication dependencies in FastAPI.
-- [ ] Add user-specific dataset access (dataset ownership).
-- [ ] Implement CRUD operations.
-- [ ] Add proper HTTP status codes and error handling.
-- [ ] Write tests for registration, login and ownership.
-
-**APIs**
-
-```text
-POST   /auth/register
-POST   /auth/login
-GET    /users/me
-POST   /datasets
-GET    /datasets
-GET    /datasets/{id}
-DELETE /datasets/{id}
-```
-
-**Deliverable:** Authenticated backend where users can manage their own datasets.
-
-### Week 3: Database design and testing
-
-**Goal:** A well-structured database layer with migrations, broader tests and a minimal CI pipeline.
-
-**Learn this week:** Schema design and relationships, transactions, indexes, pagination strategies.
-
-**Tasks**
-
-- [ ] Design database relationships.
-- [ ] Implement the full set of SQLAlchemy models.
-- [ ] Extend Alembic migrations for the new tables.
-- [ ] Add foreign keys and indexes.
-- [ ] Implement database transactions.
-- [ ] Add pagination.
-- [ ] Broaden the unit and integration tests with Pytest.
-- [ ] Add a minimal GitHub Actions workflow (lint + pytest). Full CI polish stays in Week 11.
-
-**Initial database schema**
-
-| Table | Purpose |
-|---|---|
-| `users` | User accounts |
-| `datasets` | Dataset metadata |
-| `sales_records` | Imported sales data |
-| `processing_jobs` | Processing status |
-
-**Deliverable:** Well-structured database layer with migrations, tests and a minimal CI workflow.
-
----
-
-## Phase 2: Data ingestion and backend engineering
-
-### Week 4: CSV upload and data processing
-
-First major milestone. Heavy week: may spill over, use the buffer.
-
-**Goal:** A complete CSV upload, validation and PostgreSQL storage pipeline.
-
-**Learn this week:** File upload handling, validation layers, Pandas parsing and dtypes, idempotency and duplicates.
-
-**Tasks**
-
-- [ ] Implement CSV file upload.
-- [ ] Validate file format and size.
-- [ ] Validate required columns.
-- [ ] Detect invalid rows and data types.
-- [ ] Store uploaded files.
-- [ ] Parse CSV using Pandas.
-- [ ] Insert valid records into PostgreSQL.
-- [ ] Handle duplicate records and malformed data.
-- [ ] Write tests for valid and invalid uploads.
-
-**Sample CSV**
-
-The CSV schema is used consistently from the start: `order_id`, `product`, `revenue`, `customer_id`, `order_date`, `region`. The date column is needed by Weeks 5 and 8.
-
-| order_id | product | revenue | customer_id | order_date | region |
-|---|---|---|---|---|---|
-| 101 | Laptop | 60000 | C001 | 2025-01-05 | North |
-| 102 | Phone | 25000 | C002 | 2025-01-06 | South |
-| 103 | Tablet | 18000 | C003 | 2025-01-07 | West |
-
-As a file:
-
-```csv
-order_id,product,revenue,customer_id,order_date,region
-101,Laptop,60000,C001,2025-01-05,North
-102,Phone,25000,C002,2025-01-06,South
-103,Tablet,18000,C003,2025-01-07,West
-```
-
-**APIs**
-
-```text
-POST /datasets/upload
-GET  /datasets/{id}/status
-GET  /datasets/{id}/records
-```
-
-**Deliverable:** Complete CSV upload, validation and PostgreSQL storage pipeline.
-
-### Week 5: Analytics APIs
-
-**Goal:** Users can upload datasets and retrieve meaningful analytics through APIs.
-
-**Learn this week:** SQL aggregation (`GROUP BY`, date truncation), SQL versus Pandas trade-offs, query filtering and sorting.
-
-**Tasks**
-
-- [ ] Implement analytical operations using SQL and Pandas where appropriate.
-- [ ] Total revenue.
-- [ ] Average order value.
-- [ ] Sales by region.
-- [ ] Top-selling products.
-- [ ] Daily and monthly revenue.
-- [ ] Date-based filtering.
-- [ ] Pagination and sorting.
-- [ ] Write tests with a small known dataset and hand-computed expected values.
-
-**APIs**
-
-```text
-GET /datasets/{id}/summary
-GET /datasets/{id}/revenue
-GET /datasets/{id}/top-products
-GET /datasets/{id}/sales-by-region
-```
-
-**Deliverable:** Users can upload datasets and retrieve meaningful analytics through APIs.
-
-### Week 6: Background processing with Celery
-
-Heavy week: may spill over, use the buffer.
-
-**Goal:** Large dataset uploads are processed asynchronously with trackable job status.
-
-**Learn this week:** Message brokers and queues, Celery workers and tasks, idempotent retries, job state machines.
-
-**Tasks**
-
-- [ ] Introduce Redis.
-- [ ] Set up Celery workers.
-- [ ] Move large CSV processing out of the API request lifecycle.
-- [ ] Implement background jobs.
-- [ ] Track job status.
-- [ ] Add retry handling.
-- [ ] Handle worker failures.
-- [ ] Write tests for job status transitions and failures.
-
-**Processing flow**
-
-```mermaid
-flowchart TD
-    A[CSV upload API] --> B[Redis queue]
-    B --> C[Celery worker]
-    C --> D[Validate -> Process -> Store]
-    D --> E[PostgreSQL + Job status]
-```
-
-**APIs**
-
-```text
-POST /datasets/upload
-GET  /jobs/{job_id}
-```
-
-**Deliverable:** Large dataset uploads can be processed asynchronously.
-
-### Week 7: Redis caching and Docker
-
-**Goal:** The whole application runs locally through Docker Compose, with Redis caching on analytics.
-
-**Learn this week:** Cache keys, TTL and invalidation, Dockerfile layers, Compose networking and volumes.
-
-**Tasks**
-
-- [ ] Cache frequently requested analytics.
-- [ ] Implement cache expiration.
-- [ ] Invalidate the cache when datasets change.
-- [ ] Write a Dockerfile for FastAPI.
-- [ ] Create the Docker Compose configuration.
-- [ ] Containerize PostgreSQL, Redis and Celery (Postgres moves from Homebrew to Docker here).
-- [ ] Configure persistent database volumes.
-- [ ] Add environment-based configuration.
-- [ ] Write tests for cache hits and invalidation.
-
-**Target command**
-
-```bash
-docker compose up --build
-```
-
-**Deliverable:** Entire application can run locally through Docker Compose, with Redis caching.
-
----
-
-## Phase 3: ML engineering and MLOps
-
-### Week 8: ML model development
-
-ML integration begins.
-
-**Goal:** A trained model that predicts daily sales from processed data, judged against a naive baseline.
-
-**Learn this week:** Feature engineering for time series, time-based train/test splits, data leakage, MAE and RMSE.
-
-**ML problem:** Predict daily sales using historical sales and date-related features.
-
-**Tasks**
-
-- [ ] Prepare the sales dataset for ML (aggregate to daily revenue).
-- [ ] Build a naive baseline (for example yesterday's value or the same day last week) and record its MAE and RMSE.
-- [ ] Perform feature engineering.
-- [ ] Create training and testing datasets with a time-based split, not a random split.
-- [ ] Check for data leakage: no feature may use information from the future relative to the prediction date.
-- [ ] Train a baseline regression model.
-- [ ] Evaluate using MAE and RMSE, and compare against the naive baseline.
-- [ ] Save trained model artifacts.
-- [ ] Create separate training and prediction modules.
-- [ ] Write tests for preprocessing and prediction shape.
-- [ ] Optional stretch goal: anomaly detection on daily revenue.
-
-**Suggested structure**
-
-```text
-ml/
-├── preprocessing.py
-├── train.py
-├── predict.py
-└── model.py
-```
-
-**Deliverable:** A trained model that can predict sales using processed data and beats (or honestly reports against) a naive baseline.
-
-### Week 9: MLflow and model serving
-
-**Goal:** FastAPI serves predictions from a tracked ML model.
-
-**Learn this week:** Experiment tracking, model registry and versioning, loading models for inference, separating ML logic from routing.
-
-**Tasks**
-
-- [ ] Integrate MLflow.
-- [ ] Track model parameters.
-- [ ] Log evaluation metrics.
-- [ ] Store model artifacts.
-- [ ] Understand model registry and versioning.
-- [ ] Load models for inference.
-- [ ] Separate ML logic from API routing.
-- [ ] Write tests for the prediction endpoint.
-
-**APIs**
-
-```text
-POST /datasets/{id}/predict
-GET  /models
-GET  /models/{model_id}
-```
-
-**Deliverable:** FastAPI can serve predictions from a tracked ML model.
-
-### Week 10: Production deployment and monitoring
-
-**Goal:** A deployed analytics platform with ML inference and experiment tracking.
-
-**Learn this week:** Structured logging, health checks versus readiness, deployment environments and secrets, failure handling for model loading.
-
-**Tasks**
-
-- [ ] Choose a deployment target early (for example Render, Fly.io or a VPS).
-- [ ] Add prediction API tests.
-- [ ] Handle model loading failures.
-- [ ] Add model version selection.
-- [ ] Log predictions.
-- [ ] Validate inference inputs.
-- [ ] Add structured application logging.
-- [ ] Configure health checks.
-- [ ] Deploy the Dockerized application.
-- [ ] Document the ML training and inference pipeline.
-
-**Deliverable:** Deployed analytics platform with ML inference and experiment tracking.
-
----
-
-## Phase 4: Production polish
-
-### Week 11: Testing, reliability and documentation
-
-**Goal:** A well-tested and documented backend project, with CI polished beyond the Week 3 minimum.
-
-**Learn this week:** Test pyramid and coverage, authorization testing, query plans and indexes, documenting design trade-offs.
-
-**Tasks**
-
-- [ ] Improve unit and integration test coverage.
-- [ ] Test authentication and authorization.
-- [ ] Test invalid CSV uploads.
-- [ ] Test background job failures.
-- [ ] Test cache invalidation.
-- [ ] Test prediction endpoints.
-- [ ] Polish the GitHub Actions CI workflow (started in Week 3).
-- [ ] Review database indexes and slow queries.
-- [ ] Document architecture and database schema.
-
-**Documentation to create**
-
-- [ ] Architecture diagram.
-- [ ] Database ER diagram.
-- [ ] API documentation.
-- [ ] Local setup guide.
-- [ ] Deployment guide.
-- [ ] Design decisions and trade-offs.
-
-**Deliverable:** A well-tested and documented backend project.
-
-### Week 12: Final polish and portfolio presentation
-
-**Goal:** A complete GitHub portfolio project.
-
-**Learn this week:** Explaining design trade-offs, API design review, telling the project story for interviews.
-
-**Tasks**
-
-- [ ] Fix outstanding bugs.
-- [ ] Review API design.
-- [ ] Verify the Docker Compose setup from scratch.
-- [ ] Ensure automated tests pass.
-- [ ] Finalize the README.
-- [ ] Add screenshots of API documentation and analytics results.
-- [ ] Record a short project demo.
-- [ ] Document limitations and future improvements.
-- [ ] Make the repository publicly presentable.
-
-**Deliverable:** A complete GitHub portfolio project that you can confidently explain in backend and data/ML engineering interviews.
-
----
-
-## Dashboard mapping (optional)
-
-Two dashboard mockup ideas map onto the Week 5 APIs (full paths are `/datasets/{id}/...`):
-
-| Dashboard element | API |
-|---|---|
-| KPI cards | `GET /summary` |
-| Revenue trend (monthly or daily) | `GET /revenue` |
-| Revenue by region | `GET /sales-by-region` |
-| Best-selling products table | `GET /top-products` |
-
-Conversion rate, channel breakdown and year-over-year comparison need extra data that the CSV schema does not contain, so they are out of scope. A small Streamlit or React dashboard is an optional extension after Week 12.
-
-## Final project structure
-
-The repository should gradually evolve towards this structure:
-
-```text
-intelligent-analytics/
-│
-├── app/
-│   ├── api/
-│   │   ├── auth.py
-│   │   ├── datasets.py
-│   │   ├── analytics.py
-│   │   └── predictions.py
-│   │
-│   ├── core/
-│   │   ├── config.py
-│   │   └── security.py
-│   │
-│   ├── models/
-│   ├── schemas/
-│   ├── services/
-│   ├── database.py
-│   └── main.py
-│
-├── workers/
-│   └── tasks.py
-│
-├── ml/
-│   ├── preprocessing.py
-│   ├── train.py
-│   ├── predict.py
-│   └── model.py
-│
-├── migrations/
-├── tests/
-├── .github/
-│   └── workflows/
-├── Dockerfile
-├── docker-compose.yml
-├── pyproject.toml
-├── uv.lock
-└── README.md
-```
-
-## Final milestone checklist
-
-- [ ] Week 1: FastAPI + PostgreSQL setup
-- [ ] Week 2: Authentication and CRUD APIs
-- [ ] Week 3: Database design, migrations and tests
-- [ ] Week 4: CSV ingestion pipeline
-- [ ] Week 5: Analytics APIs
-- [ ] Week 6: Redis + Celery background processing
-- [ ] Week 7: Docker + caching
-- [ ] Week 8: Sales prediction model
-- [ ] Week 9: MLflow + model serving
-- [ ] Week 10: Deployment and logging
-- [ ] Week 11: Testing and documentation
-- [ ] Week 12: Final portfolio-ready project
+| Small corpus hides differences between A/B/C | Size the golden set so gaps show; report "no difference" honestly |
+| Hand labelling takes longer than expected | Start in Week 1; draft with an LLM, correct by hand |
+| LLM cost | Disk cache for embeddings and LLM calls; budget cap per eval run |
+| Agent non-determinism | Temperature 0; 3 runs; report spread |
+| Corpus reuse or employer-policy concerns | Manual download, gitignored, public only; check your outside-activities policy; synthetic fallback |
+| Library churn (LangGraph, Docling) | Pin versions; read current docs first |

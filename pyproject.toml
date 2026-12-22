@@ -1,6 +1,7 @@
 [project]
-name = "intelligent-analytics-platform"
+name = "seller-grievance-agentic-rag"
 version = "0.1.0"
+description = "Agentic RAG proof of concept for seller grievance decision support, built on public marketplace policy documents."
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.16",
