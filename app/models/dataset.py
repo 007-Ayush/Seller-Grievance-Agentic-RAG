@@ -1,5 +1,5 @@
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from app.models.user import User
 
 
-class DatasetStatus(str, Enum):
+class DatasetStatus(StrEnum):
     created = "created"
     uploaded = "uploaded"
     processing = "processing"

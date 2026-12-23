@@ -51,7 +51,7 @@ eval/           golden set, metrics, run results
 experiments/    one script or notebook per week
 data/           corpus/ (raw documents), qdrant/ and cache/ (local only)
 app/            Phase 1 secured backend (FastAPI)
-docs/archive/   archived docs from the earlier analytics-platform plan
+docs/archive/   Phase 1 backend write-up
 plan.md         the four-week plan
 SOURCES.md      URL, retrieval date and version for every document
 ```
@@ -78,6 +78,9 @@ uv run pytest
 Raw real documents are not committed (`data/corpus/real/` is gitignored). See
 [`data/corpus/README.md`](data/corpus/README.md) for how to add documents and
 [`SOURCES.md`](SOURCES.md) for where each one came from.
+
+- **Data management:** scope tags, versioning, manifest, audit and cache rules are in
+  [`docs/data-management.md`](docs/data-management.md) (`python -m rag.corpus audit`).
 
 ## Plan
 

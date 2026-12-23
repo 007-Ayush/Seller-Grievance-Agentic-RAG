@@ -13,17 +13,45 @@
 <doc_type>__<short-name>__<YYYY-MM-DD>.<pdf|html|md>
 ```
 
-- `doc_type` is one of `agreement`, `policy`, `fees`, `appeal`.
+- `doc_type` is one of `guide`, `policy`, `fee_schedule`, `terms`, `agreement`.
 - The date is the version's effective date if known, otherwise the retrieval date.
 - Example: `agreement__marketplace-seller-agreement__2026-01-15.pdf`
 
 ## Rules
 
-1. Download by hand. No crawler.
+1. Collect documents by hand in a browser; automated fetching only from a site whose terms explicitly allow it (none are assumed to).
 2. Check the site's terms of use before you rely on a document.
 3. Public documents only. No internal or confidential material and no real seller data, even paraphrased.
 4. Add one row per file to [`/SOURCES.md`](../../SOURCES.md) (URL, retrieval date, version, terms checked).
 5. Real files stay out of Git. Synthetic files are committed.
+
+## Marketplace Learn guides
+
+Walmart Marketplace Learn guides (marketplacelearn.walmart.com/guides) must be **saved by hand in a
+browser** (Save as PDF / Save page as). The site's Terms of Use prohibit tools, agents and scripts
+from navigating or searching the site, and limit content to personal, non-commercial use. So: no
+scraping or automated fetching, and raw copies stay local, are never committed, and are never
+shared. Record each one in `SOURCES.md`.
+
+Suggested workflow:
+
+1. Open each relevant guide in your browser.
+2. Use Print > Save as PDF.
+3. Name the file per the convention above and put it in `data/corpus/real/`.
+4. Add a row to `SOURCES.md`.
+
+Topic areas to look for:
+
+- Account suspension and appeals
+- Seller performance standards
+- Prohibited and restricted products
+- Product content, claims and listing quality
+- Fees and commissions
+- WFS policies
+- Returns, refunds, disputes and claims
+- Payments
+- Intellectual property
+- Trust and safety
 
 ## Must-have checklist (from `plan.md` section 7)
 

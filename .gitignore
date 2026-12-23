@@ -1,16 +1,37 @@
+# --- Python ---
 .venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+.coverage
+htmlcov/
+build/
+dist/
+*.log
+
+# --- Secrets / local config ---
 .env
-*.pyc
+.env.*
+!.env.example
+
+# --- Editors / OS ---
 .DS_Store
 .vscode/
-.ruff_cache/
+.idea/
 .ipynb_checkpoints/
-*.egg-info/
+
+# --- Corpus ---
+# Real documents are local-only under a personal-use licence and must never be committed.
+*.pdf
 data/corpus/real/*
 !data/corpus/real/.gitkeep
+
+# --- Generated data ---
 data/qdrant/
 data/cache/
 eval/results/*
 !eval/results/.gitkeep
+!eval/results/REPORT.md
