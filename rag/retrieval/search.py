@@ -1,0 +1,148 @@
+"""Dense, BM25 and hybrid (RRF) retrieval over a loaded `Index`.
+
+Every search function returns ranked `Hit`s. `scope` filters are applied inside each retriever, so
+real and synthetic documents are never mixed unless the caller asks for `all`.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from rag.chunking.models import Chunk
+from rag.embedding.base import EmbeddingProvider
+from rag.retrieval.index import COLLECTION, Index, qdrant_modules, tokenize
+from rag.settings import RagSettings
+
+Mode = Literal["dense", "bm25", "hybrid"]
+SCOPES = ("real", "synthetic", "all")
+
+
+@dataclass(frozen=True)
+class Hit:
+    chunk: Chunk
+    score: float
+    rank: int  # 1-based
+    source: str  # 'dense' | 'bm25' | 'hybrid'
+
+
+@dataclass(frozen=True)
+class SearchFilter:
+    scope: str = "real"
+    doc_type: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.scope not in SCOPES:
+            raise ValueError(f"scope must be one of {SCOPES}, got {self.scope!r}")
+
+    def allows(self, chunk: Chunk) -> bool:
+        if self.scope != "all" and chunk.scope != self.scope:
+            return False
+        return self.doc_type is None or chunk.doc_type == self.doc_type
+
+
+def dense_search(
+    index: Index, provider: EmbeddingProvider, query: str, flt: SearchFilter, n: int
+) -> list[Hit]:
+    """Top `n` chunks by cosine similarity of the query embedding (Qdrant filters by payload)."""
+    _, models = qdrant_modules()
+    conditions = []
+    if flt.scope != "all":
+        conditions.append(
+            models.FieldCondition(key="scope", match=models.MatchValue(value=flt.scope))
+        )
+    if flt.doc_type:
+        conditions.append(
+            models.FieldCondition(key="doc_type", match=models.MatchValue(value=flt.doc_type))
+        )
+    response = index.client().query_points(
+        collection_name=COLLECTION,
+        query=provider.embed_query(query),
+        query_filter=models.Filter(must=conditions) if conditions else None,
+        limit=n,
+        with_payload=True,
+    )
+    return [
+        Hit(Chunk.from_dict(point.payload), float(point.score), rank, "dense")
+        for rank, point in enumerate(response.points, start=1)
+    ]
+
+
+def bm25_search(index: Index, query: str, flt: SearchFilter, n: int) -> list[Hit]:
+    """Top `n` chunks by BM25 score; the filter is applied while walking the full ranking."""
+    tokens = tokenize(query)
+    if not tokens:
+        return []
+    scores = [float(s) for s in index.bm25.get_scores(tokens)]
+    hits: list[Hit] = []
+    for i in sorted(range(len(scores)), key=lambda j: (-scores[j], j)):
+        if scores[i] <= 0 or len(hits) == n:
+            break
+        if flt.allows(index.chunks[i]):
+            hits.append(Hit(index.chunks[i], scores[i], len(hits) + 1, "bm25"))
+    return hits
+
+
+def rrf_fuse(rankings: Sequence[Sequence[Hit]], k: int = 60) -> list[Hit]:
+    """Reciprocal rank fusion: score(chunk) = sum over rankings of 1 / (k + rank)."""
+    scores: dict[str, float] = {}
+    chunks: dict[str, Chunk] = {}
+    for ranking in rankings:
+        for position, hit in enumerate(ranking, start=1):
+            chunk_id = hit.chunk.chunk_id
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + position)
+            chunks.setdefault(chunk_id, hit.chunk)
+    ordered = sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))
+    return [Hit(chunks[cid], scores[cid], rank, "hybrid") for rank, cid in enumerate(ordered, 1)]
+
+
+def finalise(hits: Sequence[Hit], top_k: int) -> list[Hit]:
+    """Apply chunk weights, keep only the best hit per dedup_group, return the top `top_k`."""
+    weighted = sorted(
+        ((h.score * h.chunk.weight, h) for h in hits),
+        key=lambda pair: (-pair[0], pair[1].chunk.chunk_id),
+    )
+    seen_groups: set[str] = set()
+    final: list[Hit] = []
+    for score, hit in weighted:
+        group = hit.chunk.dedup_group
+        if group is not None:
+            if group in seen_groups:
+                continue
+            seen_groups.add(group)
+        final.append(Hit(hit.chunk, score, len(final) + 1, hit.source))
+        if len(final) == top_k:
+            break
+    return final
+
+
+def hybrid_search(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    flt: SearchFilter,
+    settings: RagSettings,
+    top_k: int = 5,
+) -> list[Hit]:
+    """Dense + BM25 candidates fused with RRF, weighted, de-duplicated."""
+    dense = dense_search(index, provider, query, flt, settings.dense_top_n)
+    sparse = bm25_search(index, query, flt, settings.bm25_top_n)
+    return finalise(rrf_fuse([dense, sparse], settings.rrf_k), top_k)
+
+
+def search(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    settings: RagSettings,
+    *,
+    mode: Mode = "hybrid",
+    flt: SearchFilter | None = None,
+    top_k: int = 5,
+) -> list[Hit]:
+    """Run one retrieval mode; weights and dedup_group collapsing apply to every mode."""
+    flt = flt or SearchFilter()
+    if mode == "hybrid":
+        return hybrid_search(index, provider, query, flt, settings, top_k)
+    if mode == "dense":
+        return finalise(dense_search(index, provider, query, flt, settings.dense_top_n), top_k)
+    return finalise(bm25_search(index, query, flt, settings.bm25_top_n), top_k)

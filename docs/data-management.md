@@ -24,6 +24,8 @@ Real documents are kept for personal, local use under each site's terms. They ar
 committed, uploaded or republished, and parsed text from them stays in the gitignored cache.
 Only synthetic documents may leave the machine, so they are the basis for any shareable demo.
 
+Next step after parsing: chunking, see [chunking.md](chunking.md).
+
 ## Scope tags and synthetic-only demo mode
 
 Every parsed document carries `scope` (`real` | `synthetic`) and `local_only` (`True` for real,

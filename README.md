@@ -73,6 +73,18 @@ uv run alembic upgrade head
 uv run pytest
 ```
 
+## Ingest and search
+
+Build the local index and query it (no LLM yet, just ranked clauses). Details in
+[`docs/ingest.md`](docs/ingest.md); the first ingest downloads a small embedding model.
+
+```sh
+uv sync
+uv run python -m rag.parsing
+uv run python -m rag.ingest
+uv run python -m rag.search "my account was suspended for late shipments"
+```
+
 ## Corpus
 
 Raw real documents are not committed (`data/corpus/real/` is gitignored). See
