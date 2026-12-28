@@ -85,6 +85,18 @@ uv run python -m rag.ingest
 uv run python -m rag.search "my account was suspended for late shipments"
 ```
 
+## Ask
+
+A cited answer from a local LLM (Ollama, default `qwen3:30b-a3b-instruct-2507-q4_K_M`), in two retrieval modes. Details in
+[`docs/ask.md`](docs/ask.md).
+
+```sh
+ollama serve &                          # then: ollama pull qwen3:30b-a3b-instruct-2507-q4_K_M
+uv run python -m rag.ingest             # also builds the fixed-chunk collection for --mode basic
+uv run python -m rag.ask "my account was suspended for late shipments" --mode hybrid
+uv run python -m rag.ask "my account was suspended for late shipments" --mode basic
+```
+
 ## Corpus
 
 Raw real documents are not committed (`data/corpus/real/` is gitignored). See

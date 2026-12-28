@@ -1,0 +1,320 @@
+"""One-shot cited answer: retrieved chunks -> numbered context -> LLM -> checked citations.
+
+The model must cite context labels ([C1], [C2], ...) and quote a short verbatim excerpt for every
+claim. Afterwards both are checked against the context that was really sent: unknown labels are
+dropped; a claim left with no valid citation is flagged `unsupported`; a claim whose quote is not
+found (after normalising case, spacing and punctuation) in any cited chunk has
+`quote_verified=False`. For table-row chunks, which are rendered as `[header | value]` cells, a
+quote cannot be a substring, so it is checked word by word instead (see `_table_quote_found`).
+Flagged claims are kept, so nothing silently looks sourced when it is not. The model writes no
+free-text summary: nothing in the answer is unchecked prose.
+"""
+
+import json
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from rag.chunking.models import Chunk
+from rag.generation.llm import LLMProvider, LLMResult
+from rag.retrieval.search import Hit
+
+PROMPT_DIR = Path(__file__).parent / "prompts"
+DEFAULT_PROMPT_VERSION = "answer_v3"
+RETRY_NOTE = (
+    "\n\nYour previous reply was not valid JSON. "
+    "Return valid JSON only, matching the schema, and nothing else."
+)
+NO_CITATION = "no valid citation"
+QUOTE_NOT_FOUND = "quote not found in cited source"
+_STRINGS = {"type": "array", "items": {"type": "string"}}
+ANSWER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "citations": _STRINGS,
+                    "quote": {"type": "string"},
+                },
+                "required": ["text", "citations", "quote"],
+            },
+        },
+        "not_covered": _STRINGS,
+        "missing_info": _STRINGS,
+    },
+    "required": ["claims", "not_covered", "missing_info"],
+}
+_LABEL = re.compile(r"\W*(C\d+)\W*", re.IGNORECASE)  # "C1", "[C1]", "c1" all mean label C1
+_NOT_ALNUM = re.compile(r"[\W_]+")
+_NUMBER = re.compile(r"[$€£]?\d[\d,]*(?:\.\d+)?%?")  # 5, 5%, $1,200.50
+TABLE_WORD_SHARE = 0.9  # share of a table-row quote's content words that must be in the chunk
+_STOPWORDS = frozenset(
+    "a an the and or of to in is are was were be for on at by with that this it as".split()
+)
+
+
+@dataclass(frozen=True)
+class Citation:
+    """Where a claim comes from. Real documents have no numbered clauses, so the section path
+    (and the FAQ question) is what a reader uses; `clause_ref` is set where the document has one.
+    """
+
+    doc_title: str
+    section_path: list[str]
+    clause_ref: str | None
+    last_updated: str | None
+    chunk_id: str
+    question: str | None = None  # FAQ chunks: the question this chunk answers
+
+
+@dataclass(frozen=True)
+class Claim:
+    text: str
+    citations: list[Citation]
+    quote: str = ""  # verbatim excerpt the model says supports the claim
+    unsupported: bool = False  # no valid citation survived the check
+    quote_verified: bool = False  # the quote was found in a cited chunk
+
+    @property
+    def problem(self) -> str | None:
+        """Why the claim is flagged, or None when it has a valid citation and a verified quote."""
+        if self.unsupported:
+            return NO_CITATION
+        return None if self.quote_verified else QUOTE_NOT_FOUND
+
+
+@dataclass
+class Answer:
+    claims: list[Claim] = field(default_factory=list)
+    not_covered: list[str] = field(default_factory=list)
+    missing_info: list[str] = field(default_factory=list)
+    citations_emitted: int = 0  # distinct labels the model cited, valid or not
+    model: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_s: float = 0.0
+    cached: bool = False  # every LLM call behind this answer was a cache hit
+    error: str | None = None  # set when no valid answer could be produced
+
+    @property
+    def failed(self) -> bool:
+        return self.error is not None
+
+    @property
+    def claims_total(self) -> int:
+        return len(self.claims)
+
+    @property
+    def claims_supported(self) -> int:
+        """Claims with a valid citation AND a verified quote (an input to the later c3 score)."""
+        return sum(claim.problem is None for claim in self.claims)
+
+    @property
+    def citations_valid_rate(self) -> float:
+        """Share of the labels the model cited that really exist in the context."""
+        valid = sum(len(claim.citations) for claim in self.claims)
+        if not self.citations_emitted:
+            return 0.0 if self.claims else 1.0
+        return valid / self.citations_emitted
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "claims_total": self.claims_total,
+            "claims_supported": self.claims_supported,
+            "citations_valid_rate": self.citations_valid_rate,
+        }
+
+
+def _context_block(label: str, chunk: Chunk) -> str:
+    lines = [f"[{label}] {chunk.doc_title}"]
+    if chunk.section_path:
+        lines.append(f"Section: {' > '.join(chunk.section_path)}")
+    if chunk.clause_ref:
+        lines.append(f"Clause: {chunk.clause_ref}")
+    lines.append(f"Last updated: {chunk.last_updated or 'unknown'}")
+    lines += ["Text:", chunk.text]
+    return "\n".join(lines)
+
+
+def build_context(hits: Sequence[Hit]) -> str:
+    """The numbered context exactly as the model sees it ([C1] is the first hit)."""
+    blocks = (_context_block(f"C{i}", hit.chunk) for i, hit in enumerate(hits, start=1))
+    return "\n\n".join(blocks)
+
+
+def _faq_question(chunk: Chunk) -> str | None:
+    if chunk.kind != "faq":
+        return None
+    first_line = chunk.text.split("\n", 1)[0]
+    return first_line.removeprefix("Q:").strip() or None
+
+
+def _citation(chunk: Chunk) -> Citation:
+    return Citation(
+        doc_title=chunk.doc_title,
+        section_path=list(chunk.section_path),
+        clause_ref=chunk.clause_ref,
+        last_updated=chunk.last_updated,
+        chunk_id=chunk.chunk_id,
+        question=_faq_question(chunk),
+    )
+
+
+def _parse(text: str) -> dict[str, Any]:
+    """The reply as a dict with the expected top-level shape; ValueError when it is not."""
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("reply is not a JSON object")
+    if not isinstance(data.get("claims"), list):
+        raise ValueError("reply lacks `claims`")
+    return data
+
+
+def _strings(value: Any) -> list[str]:
+    items = value if isinstance(value, list) else []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def normalise_quote_text(text: str) -> str:
+    """Lowercase, curly quotes and other unicode forms unified, punctuation and spacing dropped."""
+    folded = unicodedata.normalize("NFKC", text).lower()
+    return _NOT_ALNUM.sub(" ", folded).strip()
+
+
+def _table_quote_found(quote: str, chunk: Chunk) -> bool:
+    """Cell-wise check for a table-row chunk (`[header | value] ...`).
+
+    A faithful quote of a cell value cannot be a substring of the rendered row, so instead: at
+    least `TABLE_WORD_SHARE` of the quote's content words (stopwords ignored) occur in the row
+    text, AND every number, percentage or currency amount in the quote occurs in the row.
+    """
+    words = [w for w in normalise_quote_text(quote).split() if w not in _STOPWORDS]
+    if not words:
+        return False
+    row_words = set(normalise_quote_text(chunk.text).split())
+    if sum(word in row_words for word in words) / len(words) < TABLE_WORD_SHARE:
+        return False
+    row_numbers = _numbers(chunk.text)
+    return all(number in row_numbers for number in _numbers(quote))
+
+
+def _numbers(text: str) -> set[str]:
+    folded = unicodedata.normalize("NFKC", text)
+    return {token.replace(",", "") for token in _NUMBER.findall(folded)}
+
+
+def quote_found(quote: str, chunks: list[Chunk]) -> bool:
+    """True when the quote is supported by any of the chunks.
+
+    Table rows use the cell-wise check; every other kind needs the normalised quote to be a
+    substring of the chunk's normalised text.
+    """
+    needle = normalise_quote_text(quote)
+    if not needle:
+        return False
+    for chunk in chunks:
+        if chunk.kind == "table_row":
+            if _table_quote_found(quote, chunk):
+                return True
+        elif needle in normalise_quote_text(chunk.text):
+            return True
+    return False
+
+
+def _claims(raw_claims: list[Any], chunks: dict[str, Chunk]) -> tuple[list[Claim], int]:
+    """(checked claims, number of distinct labels the model cited, valid or not)."""
+    claims: list[Claim] = []
+    emitted = 0
+    for raw in raw_claims:
+        if not isinstance(raw, dict) or not str(raw.get("text", "")).strip():
+            continue
+        cited_labels: list[str] = []
+        for cited in _strings(raw.get("citations")):
+            match = _LABEL.fullmatch(cited)
+            label = match.group(1).upper() if match else cited
+            if label not in cited_labels:
+                cited_labels.append(label)
+        emitted += len(cited_labels)
+        labels = [label for label in cited_labels if label in chunks]
+        cited_chunks = [chunks[label] for label in labels]
+        quote = str(raw.get("quote", "")).strip()
+        claims.append(
+            Claim(
+                str(raw["text"]).strip(),
+                [_citation(chunk) for chunk in cited_chunks],
+                quote=quote,
+                unsupported=not labels,
+                quote_verified=quote_found(quote, cited_chunks),
+            )
+        )
+    return claims, emitted
+
+
+def _usage(results: list[LLMResult]) -> dict[str, Any]:
+    return {
+        "model": results[-1].model,
+        "prompt_tokens": sum(r.prompt_tokens for r in results),
+        "completion_tokens": sum(r.completion_tokens for r in results),
+        "latency_s": sum(r.latency_s for r in results),
+        "cached": all(r.cached for r in results),
+    }
+
+
+def load_prompt(version: str = DEFAULT_PROMPT_VERSION) -> str:
+    """The system prompt stored in `prompts/<version>.md`."""
+    path = PROMPT_DIR / f"{version}.md"
+    if not path.is_file():
+        raise ValueError(f"unknown prompt version {version!r}: no file {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def answer_case(
+    case_text: str,
+    hits: Sequence[Hit],
+    llm: LLMProvider,
+    *,
+    max_context_chunks: int = 8,
+    model: str | None = None,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
+) -> Answer:
+    """Answer `case_text` from the first `max_context_chunks` hits, with checked citations.
+
+    An unparseable reply is retried once (temperature 0, same prompt plus a short note); if that
+    fails too, the returned `Answer` has `error` set and nothing else.
+    """
+    used = list(hits[:max_context_chunks])
+    if not used:
+        return Answer(error="no retrieved context to answer from")
+    chunks = {f"C{i}": hit.chunk for i, hit in enumerate(used, start=1)}
+    system = load_prompt(prompt_version)
+    user = f"CASE:\n{case_text.strip()}\n\nCONTEXT:\n{build_context(used)}"
+    results: list[LLMResult] = []
+    for prompt in (user, user + RETRY_NOTE):
+        result = llm.complete(
+            system, prompt, model=model, schema=ANSWER_SCHEMA, temperature=0.0
+        )
+        results.append(result)
+        try:
+            data = _parse(result.text)
+        except ValueError:  # includes json.JSONDecodeError
+            continue
+        claims, emitted = _claims(data["claims"], chunks)
+        return Answer(
+            claims=claims,
+            not_covered=_strings(data.get("not_covered")),
+            missing_info=_strings(data.get("missing_info")),
+            citations_emitted=emitted,
+            **_usage(results),
+        )
+    error = (
+        "the model did not return valid JSON twice in a row "
+        "(if replies look cut off, raise LLM_MAX_TOKENS)"
+    )
+    return Answer(error=error, **_usage(results))

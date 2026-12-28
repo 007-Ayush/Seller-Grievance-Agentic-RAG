@@ -7,7 +7,8 @@ uv run python -m rag.ingest              # chunk, embed, build the index  (--sco
 uv run python -m rag.search "my account was suspended for late shipments"
 ```
 
-Search options: `--mode dense|bm25|hybrid` (default hybrid), `--scope real|synthetic|all` (default
+Search options: `--mode dense|bm25|hybrid|basic` (default hybrid; `basic` is dense search over the
+fixed-size chunks), `--scope real|synthetic|all` (default
 `real`), `--doc-type T`, `-k 5`, `--text` (print whole chunks instead of 200-character snippets).
 Each result shows score, document, section path, clause ref, kind, last-updated date and a snippet.
 Real and synthetic documents are never mixed unless you pass `--scope all`.
@@ -31,9 +32,10 @@ Real and synthetic documents are never mixed unless you pass `--scope all`.
 | `data/cache/models/` | embedding model files, downloaded once |
 | `data/cache/embeddings/<model>.sqlite3` | vectors keyed by sha256(model + embed text) |
 | `data/cache/chunks/` | chunk cache (JSONL + parents JSON) |
+| `data/cache/chunks_fixed/` | fixed-size chunks for the basic-RAG baseline (see [ask.md](ask.md)) |
 | `data/cache/index/bm25.json` | tokenised corpus and chunk payloads for BM25 |
-| `data/cache/index/index_info.json` | model, dimension, chunk count, build time, chunk config hash |
-| `data/qdrant/` | embedded Qdrant collection `chunks` (point id = UUID5 of the chunk id) |
+| `data/cache/index/index_info.json` | model, dimension, chunk count, build time, chunk config hash, fixed collection and its chunk count |
+| `data/qdrant/` | embedded Qdrant: collection `chunks` (point id = UUID5 of the chunk id) and `chunks_fixed` |
 
 Search refuses to run if the configured model differs from `index_info.json`; just re-ingest.
 

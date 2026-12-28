@@ -92,7 +92,7 @@ flowchart TD
 **State:** `case_text, classification, sub_questions, evidence[], conflicts[], missing_info[], iteration, decision, draft, citations[], confidence{c1,c2,c3,overall}, flags, handoff, trace[]` (in memory, not stored).
 
 **Nodes:**
-1. `classify`: issue type from the taxonomy below, plus urgency. Output feeds GATE 1.
+1. `classify`: issue type from the taxonomy below, plus urgency, plus the **disambiguating attributes** that change which process applies: `fulfilment_type` (`seller_fulfilled|wfs|unknown`), `action_level` (`listing|account|unknown`) and `account_status` (`suppression|pause|suspension|termination|unknown`). Only facts the seller stated are used; nothing is assumed. An attribute that is `unknown` and changes the process lowers c1 or is added to `missing_info`, and `route` uses the known attributes to narrow the document set. Output feeds GATE 1.
 2. `route`: maps the issue type to the document families that are searched (table below). Retrieval is filtered to them.
 3. `decompose`: 1-4 sub-questions (applicable rule, deadline, process, required evidence).
 4. `retrieve` (tool loop, only inside the routed documents; a second search is allowed when a sub-question has a gap; max 3 rounds).
@@ -124,6 +124,7 @@ flowchart TD
 - `open_document(doc_id, section?)`
 - `find_in_document(doc_id, term)`
 - `get_clause(doc_id, clause_ref)`: follows "see Section X" cross-references
+- `calculate(expression)`: safe arithmetic (numbers and `+ - * / ( )` only, no code execution) for fees and limits. The answer states the inputs, the formula and the result, and every input is quoted from a source. Used by the `retrieve`/`draft` step; the LLM never does the arithmetic itself.
 
 **Guards:** max 3 retrieval iterations, token cap per case, temperature 0, prompts stored as versioned files in `rag/agents/prompts/`.
 
@@ -133,7 +134,7 @@ flowchart TD
 **Stage scores** are in [0,1] and computed from measurable signals, **not** the LLM's self-reported confidence (it is uncalibrated):
 - **c1 classification** = `0.5*p_top + 0.5*agreement`. `agreement` is the share of K=5 SAMPLED runs (temperature 0.7, LLM cache bypassed for these samples) voting for the top class; the final label comes from one temperature-0 run (temperature-0 repeats are identical, so they would always agree). `p_top` is the probability of the top class from token log-probs, only if the Ollama model/version returns them; otherwise `c1 = agreement` (a vote share is not averaged with itself). K is configurable (default 5, may drop to 3 on a slow laptop); the K samples add latency to every case. If the top-two margin (`p_top - p_second`) < 0.2 then `c1 = min(c1, 0.89)`. Class `other` gives `c1 = 0`.
 - **c2 retrieval** = `min over sub-questions q of s_q`, where `s_q = coverage_q x relevance_q`. `relevance_q` is the calibrated score of the best chunk from the local cross-encoder reranker (logistic fit on the dev half of the golden set, see 4.6). `coverage_q` is the fraction of required facets of the sub-question supported by retrieved chunks (judge score 0..1). If two documents conflict on a point and the precedence rules do not resolve it, `c2 = min(c2, 0.5)`.
-- **c3 answer** = `(supported_claims / total_claims) x (claims_with_citation / total_claims)`. Any unsupported claim caps c3 at 0.89 (forces a human). A required fact answered "not covered" counts as supported if the corpus truly lacks it.
+- **c3 answer** = `(supported_claims / total_claims) x (claims_with_citation / total_claims)`. `supported_claims` counts a claim only if it has a valid citation AND a verified quote AND passes an **entailment check by an LLM judge**: the claim must follow from the quote and apply to the seller's stated facts (no assumed facts, not stronger or more specific than the quote). Quote verification alone is not enough: real runs produced verified quotes with an invented cause (a claim that an account was terminated, backed by a quote that only said termination may happen). Any unsupported claim caps c3 at 0.89 (forces a human). A required fact answered "not covered" counts as supported if the corpus truly lacks it.
 
 **Overall confidence:** `C = c1^w1 * c2^w2 * c3^w3`, default `w1 = w2 = w3 = 1`. The stages are chained, so the answer is only as reliable as the product of its stages. Weights can be raised later for stages found to matter more.
 
@@ -161,7 +162,7 @@ If every stage is exactly at the 0.9 step threshold, C = 0.729. So the overall t
 
 **Dev/test split:** the set is small (~32) and would serve evaluation, reranker calibration and the sweep. To avoid leakage, split it into dev (about half; used to fit the reranker calibration and pick `THETA_STEP` / `TAU_OVERALL`) and test (used only for the final report), or use 2-fold cross-validation. Sweep numbers on the dev half are optimistic, and `REPORT.md` must say so.
 
-**Metrics:** Recall@5, MRR, citation precision and recall (clause level), abstention accuracy, faithfulness (LLM judge, spot-checked by hand), latency, tokens and cost per case. Added for the gated pipeline:
+**Metrics:** Recall@5, MRR, citation precision and recall (section level), abstention accuracy, faithfulness (LLM judge, spot-checked by hand), latency, tokens and cost per case. Added for the gated pipeline:
 - classification accuracy
 - routing recall (expected clauses inside the routed documents)
 - escalation rate
@@ -214,14 +215,14 @@ Each step ends with something runnable. Steps 1-3 give a working demo; the rest 
 **Files:** `rag/parsing/`, `rag/chunking/`, `rag/embedding/`, `rag/retrieval/index.py`, `rag/ingest.py`
 
 ### Step 2: Hybrid search and basic RAG
-**Build:** BM25 + dense + RRF, `doc_type`/`scope` filters, answer with clause-level citations, generated by a local LLM (a ~7-8B instruct model via Ollama, for example Qwen2.5-7B-Instruct or Llama-3.1-8B, chosen after a hardware check; JSON-schema structured output) behind a provider interface (`LLM_PROVIDER=ollama|openai`, default `ollama`; OpenAI is optional and only for the synthetic corpus). Version A (baseline) and Version B (hybrid) paths are switchable by flag.  
+**Build:** BM25 + dense + RRF, `doc_type`/`scope` filters, answers with section-level citations (document title + section path + FAQ question + last-updated date; the clause ref is added where the document has numbered clauses, as in the synthetic Acme agreement; the real documents have none). Answers come from a local LLM via Ollama behind a provider interface (`LLM_PROVIDER=ollama|openai`, default `ollama`; OpenAI is optional and only for the synthetic corpus), with JSON-schema structured output, a checked citation label on every claim, and a disk cache for temperature-0 calls. Model: `qwen2.5:7b` first (verified on an M4 Pro at about 47 tokens/s); a 32B model is optional via config. There are two model slots, `LLM_MODEL_MAIN` (answers) and `LLM_MODEL_FAST` (cheap steps in later stages), the same 7B model for now. Version A (baseline) uses a **separate collection of fixed-size chunks** (about 300 tokens, 50 overlap, structure ignored, collection `chunks_fixed`) with dense top-5; Version B (hybrid) uses the clause-aware chunks with BM25 + dense + RRF, top-6. The two paths are switchable by flag.  
 **Deliverable:** `python -m rag.search "q"` and `python -m rag.ask "case text" --mode basic|hybrid`  
 **Done when:**
 - [ ] `rag.search` prints top clauses with score
-- [ ] `rag.ask` returns an answer with a citation (doc, clause, last updated) per claim
+- [ ] `rag.ask` returns an answer with a citation (document, section, last updated; clause ref where the document has one) per claim
 - [ ] `--mode basic` and `--mode hybrid` give visibly different retrieval
 
-**Files:** `rag/retrieval/`, `rag/generation/`
+**Files:** `rag/retrieval/`, `rag/generation/`, `rag/chunking/fixed.py`, `rag/ask.py`
 
 ### Step 3: Demo UI v0 (MILESTONE: first demoable product)
 **Build:** Streamlit app: paste a grievance, pick a mode (basic / hybrid / agentic, disabled until step 5), see the answer, cited clauses with last-updated date, and the retrieved chunks. Once confidence fields exist (Steps 5-6), the UI carries them.  
@@ -234,7 +235,7 @@ Each step ends with something runnable. Steps 1-3 give a working demo; the rest 
 **Files:** `demo/app.py`
 
 ### Step 4: Golden set and eval harness
-**Build:** LLM-drafted cases from corpus clauses (`eval/generate_cases.py`), plus 10 hand-written cases, then human review into `eval/golden.jsonl` (schema in section 4.6). Mix: answerable ~15, multi-clause ~4, partial ~6, out-of-scope ~5, conflict ~2. Each case also carries an `expected_issue_type` label from the taxonomy in section 4.4. Metrics: Recall@5, MRR, citation precision/recall, abstention accuracy. The harness prints a summary table and writes one aggregate summary file per run to `eval/results/` (metrics only, no per-case traces or raw model outputs); per-case detail is printed only on request with a `--verbose` flag. Once the confidence fields exist (Steps 5-6), the harness records them too.  
+**Build:** LLM-drafted cases from corpus clauses (`eval/generate_cases.py`), plus 10 hand-written cases, then human review into `eval/golden.jsonl` (schema in section 4.6). Mix: answerable ~15, multi-clause ~4, partial ~6, out-of-scope ~5, conflict ~2. Each case also carries an `expected_issue_type` label from the taxonomy in section 4.4. **Seed cases:** the 12 smoke-test questions in `eval/seed_questions.md` are the first golden cases, including their known failure modes: the appeal-deadline trap, fee calculation, out-of-scope tax, a named document that is not in the corpus, listing vs account ambiguity, and WFS vs seller-fulfilled ambiguity. Metrics: Recall@5, MRR, citation precision/recall, abstention accuracy. The harness prints a summary table and writes one aggregate summary file per run to `eval/results/` (metrics only, no per-case traces or raw model outputs); per-case detail is printed only on request with a `--verbose` flag. Once the confidence fields exist (Steps 5-6), the harness records them too.  
 **Deliverable:** `python -m eval.run --mode basic|hybrid`, and a baseline A vs B table  
 **Done when:**
 - [ ] `eval/golden.jsonl` is reviewed by hand and matches the schema
@@ -256,7 +257,7 @@ Each step ends with something runnable. Steps 1-3 give a working demo; the rest 
 **Files:** `rag/agents/`, `rag/agents/prompts/`, `demo/app.py`
 
 ### Step 6: Reliability
-**Build:** `grade_evidence` (relevance, coverage, conflicts, missing facts) with c2 (using the required local cross-encoder reranker, calibrated on the dev half of the golden set), a citation verifier that drops or flags unsupported claims with c3, the overall confidence check (`C`, `TAU_OVERALL`), the `decide` node with the handoff package and reason codes, and the threshold sweep.  
+**Build:** `grade_evidence` (relevance, coverage, conflicts, missing facts) with c2 (using the required local cross-encoder reranker, calibrated on the dev half of the golden set), a citation verifier that drops or flags unsupported claims with c3 (valid citation, verified quote and an LLM entailment judge), the `calculate` tool for fee and limit arithmetic, the overall confidence check (`C`, `TAU_OVERALL`), the `decide` node with the handoff package and reason codes, and the threshold sweep.  
 **Deliverable:** `python -m eval.sweep`; agentic runs hand the case to a human when any stage or the overall confidence is low; the UI shows confidence per stage, overall C and a "needs human review" banner with the reason  
 **Done when:**
 - [ ] Out-of-scope cases go to a human instead of guessing
@@ -311,7 +312,7 @@ Source: Walmart Marketplace Learn guides (marketplacelearn.walmart.com/guides) m
 
 ## 8. Tech stack
 
-Python 3.12, uv, LangGraph, PyMuPDF, Qdrant (embedded), `rank_bm25`, local BGE embeddings (`fastembed`/ONNX, `BAAI/bge-small-en-v1.5` first; `bge-base-en-v1.5` as an experiment), a local cross-encoder reranker (same runtime; required for Version C) and a local LLM via Ollama, each behind a provider interface (`EMBEDDING_PROVIDER=local|openai`, `LLM_PROVIDER=ollama|openai`, default local/ollama; OpenAI is optional and only for the synthetic corpus). All real-corpus processing is local, so no corpus text leaves the machine. No persistent trace storage for the POC (traces live in memory and are shown in the UI; Langfuse or stored run logs are a production extension), pytest and Ruff (already configured). Streamlit for the demo UI. Pin versions and read current docs before each step. Any optional OpenAI key lives in `.env` only.
+Python 3.12, uv, LangGraph, PyMuPDF, Qdrant (embedded), `rank_bm25`, local BGE embeddings (`fastembed`/ONNX, `BAAI/bge-small-en-v1.5` first; `bge-base-en-v1.5` as an experiment), a local cross-encoder reranker (same runtime; required for Version C) and a local LLM via Ollama (`qwen2.5:7b` first; a 32B model optional via config), each behind a provider interface (`EMBEDDING_PROVIDER=local|openai`, `LLM_PROVIDER=ollama|openai`, default local/ollama; OpenAI is optional and only for the synthetic corpus). All real-corpus processing is local, so no corpus text leaves the machine. No persistent trace storage for the POC (traces live in memory and are shown in the UI; Langfuse or stored run logs are a production extension), pytest and Ruff (already configured). Streamlit for the demo UI. Pin versions and read current docs before each step. Any optional OpenAI key lives in `.env` only.
 
 ## 9. Definition of done
 
@@ -320,7 +321,7 @@ Python 3.12, uv, LangGraph, PyMuPDF, Qdrant (embedded), `rank_bm25`, local BGE e
 - [ ] A, B, C compared on the same set; C run 3 times
 - [ ] Agent abstains correctly on out-of-scope cases
 - [ ] Confidence gates and handoff work end to end; TAU_OVERALL (initial 0.85) validated or adjusted by the sweep
-- [ ] Every answer shows clause-level citations and a step trace
+- [ ] Every answer shows section-level citations (clause refs where the document has them) and a step trace
 - [ ] README with architecture, results and honest limitations
 
 ## 10. Risks

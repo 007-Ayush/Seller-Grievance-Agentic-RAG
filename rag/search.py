@@ -14,7 +14,7 @@ SNIPPET_CHARS = 200
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rag.search", description=__doc__)
     parser.add_argument("query")
-    parser.add_argument("--mode", choices=["dense", "bm25", "hybrid"], default="hybrid")
+    parser.add_argument("--mode", choices=["dense", "bm25", "hybrid", "basic"], default="hybrid")
     parser.add_argument("--scope", choices=SCOPES, default="real")
     parser.add_argument("--doc-type", default=None, help="only search documents of this doc_type")
     parser.add_argument("-k", "--top-k", type=int, default=5)

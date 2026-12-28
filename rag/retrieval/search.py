@@ -10,10 +10,17 @@ from typing import Literal
 
 from rag.chunking.models import Chunk
 from rag.embedding.base import EmbeddingProvider
-from rag.retrieval.index import COLLECTION, Index, qdrant_modules, tokenize
+from rag.retrieval.index import (
+    COLLECTION,
+    COLLECTION_FIXED,
+    Index,
+    IndexNotBuilt,
+    qdrant_modules,
+    tokenize,
+)
 from rag.settings import RagSettings
 
-Mode = Literal["dense", "bm25", "hybrid"]
+Mode = Literal["dense", "bm25", "hybrid", "basic"]
 SCOPES = ("real", "synthetic", "all")
 
 
@@ -41,9 +48,14 @@ class SearchFilter:
 
 
 def dense_search(
-    index: Index, provider: EmbeddingProvider, query: str, flt: SearchFilter, n: int
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    flt: SearchFilter,
+    n: int,
+    collection: str = COLLECTION,
 ) -> list[Hit]:
-    """Top `n` chunks by cosine similarity of the query embedding (Qdrant filters by payload)."""
+    """Top `n` chunks of `collection` by cosine similarity (Qdrant filters by payload)."""
     _, models = qdrant_modules()
     conditions = []
     if flt.scope != "all":
@@ -55,7 +67,7 @@ def dense_search(
             models.FieldCondition(key="doc_type", match=models.MatchValue(value=flt.doc_type))
         )
     response = index.client().query_points(
-        collection_name=COLLECTION,
+        collection_name=collection,
         query=provider.embed_query(query),
         query_filter=models.Filter(must=conditions) if conditions else None,
         limit=n,
@@ -129,6 +141,21 @@ def hybrid_search(
     return finalise(rrf_fuse([dense, sparse], settings.rrf_k), top_k)
 
 
+def basic_search(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    flt: SearchFilter,
+    top_k: int = 5,
+) -> list[Hit]:
+    """Version A: dense top-k over the fixed-size chunks (no BM25, no weights, no dedup)."""
+    if not index.info.fixed_collection:
+        raise IndexNotBuilt(
+            "no fixed-size chunk collection yet: run `uv run python -m rag.ingest`"
+        )
+    return dense_search(index, provider, query, flt, top_k, collection=COLLECTION_FIXED)
+
+
 def search(
     index: Index,
     provider: EmbeddingProvider,
@@ -141,6 +168,8 @@ def search(
 ) -> list[Hit]:
     """Run one retrieval mode; weights and dedup_group collapsing apply to every mode."""
     flt = flt or SearchFilter()
+    if mode == "basic":
+        return basic_search(index, provider, query, flt, top_k)
     if mode == "hybrid":
         return hybrid_search(index, provider, query, flt, settings, top_k)
     if mode == "dense":

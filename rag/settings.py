@@ -26,9 +26,23 @@ class RagSettings(BaseSettings):
     dense_top_n: int = 20
     bm25_top_n: int = 20
 
+    # Local LLM (Ollama). Two model slots: `main` writes answers, `fast` is for cheap steps
+    # (classify, grade) in later steps. Both can be overridden by LLM_MODEL_MAIN / LLM_MODEL_FAST.
+    llm_provider: Literal["ollama", "openai"] = "ollama"
+    llm_model_main: str = "qwen3:30b-a3b-instruct-2507-q4_K_M"
+    llm_model_fast: str = "qwen2.5:7b"
+    ollama_host: str = "http://127.0.0.1:11434"
+    llm_num_ctx: int = 8192
+    llm_max_tokens: int = 1000  # 3-6 claims with quotes need more room than the first 700
+    llm_timeout_s: int = 180
+    llm_cache_dir: Path = Path("data/cache/llm")  # one sqlite file of temperature-0 replies
+    prompt_version: str = "answer_v3"  # file name (without .md) in rag/generation/prompts/
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    @field_validator("model_cache_dir", "embed_cache_dir", "index_dir", "qdrant_path")
+    @field_validator(
+        "model_cache_dir", "embed_cache_dir", "index_dir", "qdrant_path", "llm_cache_dir"
+    )
     @classmethod
     def _relative_to_repo_root(cls, value: Path) -> Path:
         return value if value.is_absolute() else REPO_ROOT / value
@@ -40,6 +54,10 @@ class RagSettings(BaseSettings):
     @property
     def info_path(self) -> Path:
         return self.index_dir / "index_info.json"
+
+    @property
+    def llm_cache_path(self) -> Path:
+        return self.llm_cache_dir / "llm.sqlite3"
 
 
 def get_settings() -> RagSettings:

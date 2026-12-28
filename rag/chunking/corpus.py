@@ -35,6 +35,35 @@ def meta_from_entry(entry: CorpusEntry) -> DocMeta:
     )
 
 
+def passing_documents(
+    config: ChunkConfig, scope: str | None = None
+) -> tuple[list[tuple[CorpusEntry, ParsedDocument]], dict[str, list[str]]]:
+    """(documents that pass the quality gates, doc_id -> reasons for the skipped ones).
+
+    Both chunkers (clause-aware and fixed-size) start from this, so they index the same documents.
+    """
+    inventory = gather(config.paths)
+    manifest, _ = build_manifest(config.paths, inventory)
+    parsed = {doc.doc_id: doc for doc in dedup_inputs(inventory)}
+    skipped: dict[str, list[str]] = {}
+    candidates: list[tuple[CorpusEntry, ParsedDocument]] = []
+    for entry in select_documents(manifest, scope=scope, latest_only=False):
+        doc = parsed.get(entry.doc_id)
+        if doc is None:
+            reason = f"no usable parse output (status {entry.parse_status}): run rag.parsing"
+            skipped[entry.doc_id] = [reason]
+        else:
+            candidates.append((entry, doc))
+    reports = check_documents([doc for _, doc in candidates])
+    passing: list[tuple[CorpusEntry, ParsedDocument]] = []
+    for pair, report in zip(candidates, reports, strict=True):
+        if report.errors:
+            skipped[pair[0].doc_id] = [f"quality gate: {e}" for e in report.errors]
+        else:
+            passing.append(pair)
+    return passing, skipped
+
+
 def chunk_corpus_report(
     config: ChunkConfig | None = None, *, scope: str | None = None, force: bool = False
 ) -> CorpusChunking:
@@ -45,25 +74,8 @@ def chunk_corpus_report(
     with no usable parse output, or with quality-gate errors, are skipped and listed.
     """
     config = config or ChunkConfig()
-    inventory = gather(config.paths)
-    manifest, _ = build_manifest(config.paths, inventory)
-    parsed = {doc.doc_id: doc for doc in dedup_inputs(inventory)}
-    result = CorpusChunking()
-    candidates: list[tuple[CorpusEntry, ParsedDocument]] = []
-    for entry in select_documents(manifest, scope=scope, latest_only=False):
-        doc = parsed.get(entry.doc_id)
-        if doc is None:
-            reason = f"no usable parse output (status {entry.parse_status}): run rag.parsing"
-            result.skipped[entry.doc_id] = [reason]
-        else:
-            candidates.append((entry, doc))
-    reports = check_documents([doc for _, doc in candidates])
-    passing: list[tuple[CorpusEntry, ParsedDocument]] = []
-    for pair, report in zip(candidates, reports, strict=True):
-        if report.errors:
-            result.skipped[pair[0].doc_id] = [f"quality gate: {e}" for e in report.errors]
-        else:
-            passing.append(pair)
+    passing, skipped = passing_documents(config, scope)
+    result = CorpusChunking(skipped=skipped)
     flagged = find_boilerplate([doc for _, doc in passing], config.boilerplate_min_docs)
     for entry, doc in sorted(passing, key=lambda pair: pair[0].doc_id):
         meta = meta_from_entry(entry)

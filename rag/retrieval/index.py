@@ -1,14 +1,15 @@
 """The search index: embedded Qdrant (dense vectors) plus BM25 (keywords), both rebuilt per ingest.
 
-Layout (all gitignored): Qdrant files in `settings.qdrant_path`; `bm25.json` (tokenised corpus,
-chunk ids and chunk payloads, no pickle) and `index_info.json` in `settings.index_dir`.
+Layout (all gitignored): Qdrant files in `settings.qdrant_path` (collection `chunks` for the
+clause-aware chunks, `chunks_fixed` for the fixed-size baseline chunks); `bm25.json` (tokenised
+corpus, chunk ids and chunk payloads, no pickle) and `index_info.json` in `settings.index_dir`.
 `index_info.json` is written last, so a half-built index is reported as "not built".
 """
 
 import json
 import re
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,6 +17,7 @@ from rag.chunking.models import Chunk
 from rag.settings import RagSettings
 
 COLLECTION = "chunks"
+COLLECTION_FIXED = "chunks_fixed"
 UPSERT_BATCH = 256
 
 _STOPWORDS = frozenset(
@@ -89,6 +91,30 @@ class IndexInfo:
     chunk_count: int
     built_at: str
     chunk_config: str
+    fixed_collection: str | None = None  # set once the fixed-size baseline collection exists
+    fixed_chunk_count: int = 0
+
+
+def _fill_collection(
+    client: Any, name: str, chunks: list[Chunk], vectors: list[list[float]]
+) -> None:
+    """(Re)create Qdrant collection `name` and upsert one point per chunk."""
+    _, models = qdrant_modules()
+    if client.collection_exists(name):
+        client.delete_collection(name)
+    vectors_config = models.VectorParams(size=len(vectors[0]), distance=models.Distance.COSINE)
+    client.create_collection(collection_name=name, vectors_config=vectors_config)
+    for start in range(0, len(chunks), UPSERT_BATCH):
+        batch = zip(
+            chunks[start : start + UPSERT_BATCH],
+            vectors[start : start + UPSERT_BATCH],
+            strict=True,
+        )
+        points = [
+            models.PointStruct(id=point_id(c.chunk_id), vector=v, payload=c.to_dict())
+            for c, v in batch
+        ]
+        client.upsert(collection_name=name, points=points)
 
 
 def build_index(
@@ -102,28 +128,12 @@ def build_index(
     if not chunks or len(chunks) != len(vectors):
         raise ValueError("need one vector per chunk, and at least one chunk")
     require_dependencies()  # fail before touching anything if a library is missing
-    client_class, models = qdrant_modules()
+    client_class, _ = qdrant_modules()
     settings.info_path.unlink(missing_ok=True)
     settings.qdrant_path.mkdir(parents=True, exist_ok=True)
     client = client_class(path=str(settings.qdrant_path))
     try:
-        if client.collection_exists(COLLECTION):
-            client.delete_collection(COLLECTION)
-        vectors_config = models.VectorParams(
-            size=len(vectors[0]), distance=models.Distance.COSINE
-        )
-        client.create_collection(collection_name=COLLECTION, vectors_config=vectors_config)
-        for start in range(0, len(chunks), UPSERT_BATCH):
-            batch = zip(
-                chunks[start : start + UPSERT_BATCH],
-                vectors[start : start + UPSERT_BATCH],
-                strict=True,
-            )
-            points = [
-                models.PointStruct(id=point_id(c.chunk_id), vector=v, payload=c.to_dict())
-                for c, v in batch
-            ]
-            client.upsert(collection_name=COLLECTION, points=points)
+        _fill_collection(client, COLLECTION, chunks, vectors)
     finally:
         client.close()
     _write_bm25(chunks, settings)
@@ -136,6 +146,33 @@ def build_index(
     )
     settings.info_path.write_text(json.dumps(asdict(info), indent=2), encoding="utf-8")
     return info
+
+
+def build_fixed_index(
+    chunks: list[Chunk], vectors: list[list[float]], settings: RagSettings
+) -> IndexInfo:
+    """Add the fixed-size baseline collection (dense only) and record it in `index_info.json`.
+
+    Run after `build_index`, which writes the info file this updates.
+    """
+    if not chunks or len(chunks) != len(vectors):
+        raise ValueError("need one vector per chunk, and at least one chunk")
+    info = _read_info(settings)
+    client_class, _ = qdrant_modules()
+    client = client_class(path=str(settings.qdrant_path))
+    try:
+        _fill_collection(client, COLLECTION_FIXED, chunks, vectors)
+    finally:
+        client.close()
+    info = replace(info, fixed_collection=COLLECTION_FIXED, fixed_chunk_count=len(chunks))
+    settings.info_path.write_text(json.dumps(asdict(info), indent=2), encoding="utf-8")
+    return info
+
+
+def _read_info(settings: RagSettings) -> IndexInfo:
+    if not settings.info_path.is_file():
+        raise IndexNotBuilt("no search index yet: run `uv run python -m rag.ingest`")
+    return IndexInfo(**json.loads(settings.info_path.read_text(encoding="utf-8")))
 
 
 def _write_bm25(chunks: list[Chunk], settings: RagSettings) -> None:
@@ -177,7 +214,7 @@ def load_index(settings: RagSettings, expected_model: str | None = None) -> Inde
     """Open the index; refuse when it was built with a different embedding model."""
     if not settings.info_path.is_file() or not settings.bm25_path.is_file():
         raise IndexNotBuilt("no search index yet: run `uv run python -m rag.ingest`")
-    info = IndexInfo(**json.loads(settings.info_path.read_text(encoding="utf-8")))
+    info = _read_info(settings)
     if expected_model is not None and info.model != expected_model:
         raise IndexMismatch(
             f"the index was built with {info.model!r} but the configured model is "

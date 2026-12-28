@@ -1,7 +1,10 @@
 """`python -m rag.ingest`: chunk the corpus, embed new chunks, rebuild the search index.
 
-Idempotent: chunks come from the chunk cache and vectors from the embedding cache, so a re-run
-only embeds chunks whose text changed. The index itself (Qdrant + BM25) is rebuilt every time.
+Builds two Qdrant collections: `chunks` (clause-aware chunks, plus the BM25 file) for hybrid
+search and `chunks_fixed` (fixed-size windows) for the basic-RAG baseline.
+
+Idempotent: chunks come from the chunk caches and vectors from the embedding cache, so a re-run
+only embeds chunks whose text changed. The index itself is rebuilt every time.
 """
 
 import argparse
@@ -10,9 +13,15 @@ import time
 from collections import Counter
 
 from rag.chunking import ChunkConfig, chunk_corpus_report
+from rag.chunking.fixed import chunk_corpus_fixed
 from rag.chunking.models import Chunk
 from rag.embedding import EmbeddingUnavailable, get_embedding_provider
-from rag.retrieval.index import IndexProblem, build_index, require_dependencies
+from rag.retrieval.index import (
+    IndexProblem,
+    build_fixed_index,
+    build_index,
+    require_dependencies,
+)
 from rag.settings import get_settings
 
 
@@ -57,20 +66,27 @@ def main(argv: list[str] | None = None) -> int:
         if not chunks:
             print("error: no chunks to index (run `python -m rag.parsing` first?)", file=sys.stderr)
             return 1
+        scope = None if args.scope == "all" else args.scope
+        fixed_chunks = chunk_corpus_fixed(config, scope=scope, force=args.rebuild)
+        print(f"Fixed-size chunks: {len(fixed_chunks)}")
         embedder = get_embedding_provider(settings)
         try:
             vectors = embedder.embed_documents([c.embed_text for c in chunks], _progress)
+            fixed_texts = [c.embed_text for c in fixed_chunks]
+            fixed_vectors = embedder.embed_documents(fixed_texts, _progress)
         finally:
             embedder.close()
         if embedder.computed:
             print()
         print(f"  embeddings: {embedder.hits} from cache, {embedder.computed} newly embedded")
         info = build_index(chunks, vectors, embedder.model_name, config.fingerprint(), settings)
+        info = build_fixed_index(fixed_chunks, fixed_vectors, settings)
     except (IndexProblem, EmbeddingUnavailable, NotImplementedError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     elapsed = time.perf_counter() - started
     _summary(chunks, len(report.documents), elapsed, info.model, info.dim)
+    print(f"  fixed-size baseline: {info.fixed_chunk_count} chunks in `{info.fixed_collection}`")
     if report.skipped:
         print(f"  {len(report.skipped)} documents skipped (see above)")
     return 0
