@@ -10,6 +10,7 @@ from typing import Literal
 
 from rag.chunking.models import Chunk
 from rag.embedding.base import EmbeddingProvider
+from rag.retrieval.hit import Hit
 from rag.retrieval.index import (
     COLLECTION,
     COLLECTION_FIXED,
@@ -18,18 +19,11 @@ from rag.retrieval.index import (
     qdrant_modules,
     tokenize,
 )
+from rag.retrieval.siblings import expand_siblings
 from rag.settings import RagSettings
 
 Mode = Literal["dense", "bm25", "hybrid", "basic"]
 SCOPES = ("real", "synthetic", "all")
-
-
-@dataclass(frozen=True)
-class Hit:
-    chunk: Chunk
-    score: float
-    rank: int  # 1-based
-    source: str  # 'dense' | 'bm25' | 'hybrid'
 
 
 @dataclass(frozen=True)
@@ -134,11 +128,29 @@ def hybrid_search(
     flt: SearchFilter,
     settings: RagSettings,
     top_k: int = 5,
+    expand: bool | None = None,
+    procedure_first: bool = False,
 ) -> list[Hit]:
-    """Dense + BM25 candidates fused with RRF, weighted, de-duplicated."""
+    """Dense + BM25 candidates fused with RRF, weighted, de-duplicated, then step-expanded.
+
+    `expand` (default: `settings.expand_siblings`) groups each retrieved numbered procedure into one
+    block (intro, then Step 1, 2, 3...), adding the steps that were not retrieved, so the result
+    can be longer than `top_k`. `procedure_first` moves the best block to the front. Turning
+    `expand` off turns both off.
+    """
     dense = dense_search(index, provider, query, flt, settings.dense_top_n)
     sparse = bm25_search(index, query, flt, settings.bm25_top_n)
-    return finalise(rrf_fuse([dense, sparse], settings.rrf_k), top_k)
+    hits = finalise(rrf_fuse([dense, sparse], settings.rrf_k), top_k)
+    if settings.expand_siblings if expand is None else expand:
+        hits = expand_siblings(
+            hits,
+            index.siblings,
+            top_n=settings.expand_top_n,
+            max_added=settings.expand_max,
+            max_tokens=settings.expand_max_tokens,
+            procedure_first=procedure_first,
+        )
+    return hits
 
 
 def basic_search(
@@ -165,13 +177,21 @@ def search(
     mode: Mode = "hybrid",
     flt: SearchFilter | None = None,
     top_k: int = 5,
+    expand: bool | None = None,
+    procedure_first: bool = False,
 ) -> list[Hit]:
-    """Run one retrieval mode; weights and dedup_group collapsing apply to every mode."""
+    """Run one retrieval mode; weights and dedup_group collapsing apply to every mode.
+
+    `expand` and `procedure_first` only matter for hybrid (see `hybrid_search`); basic is the
+    unchanged baseline.
+    """
     flt = flt or SearchFilter()
     if mode == "basic":
         return basic_search(index, provider, query, flt, top_k)
     if mode == "hybrid":
-        return hybrid_search(index, provider, query, flt, settings, top_k)
+        return hybrid_search(
+            index, provider, query, flt, settings, top_k, expand, procedure_first
+        )
     if mode == "dense":
         return finalise(dense_search(index, provider, query, flt, settings.dense_top_n), top_k)
     return finalise(bm25_search(index, query, flt, settings.bm25_top_n), top_k)

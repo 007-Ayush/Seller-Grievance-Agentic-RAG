@@ -63,6 +63,7 @@ All three run on the same golden set. Version C runs 3 times per case because ag
 - **Corpus mixing:** the synthetic Acme documents and the real documents are never searched together in one query. The `scope` filter defaults to `real`; the demo has a `synthetic` mode. A query never returns Acme clauses as Walmart policy.
 - Parent expansion: return the parent section for context when a clause is too short.
 - Cross-encoder reranker: a local model, run via the same runtime as the embeddings (`fastembed`). **Required for Version C** (c2 needs its calibrated score), optional for Version B. Model tuning is deferred.
+- Optional, deferred: LLM query expansion (multi-query / HyDE) using the FAST model, run only when retrieval confidence is low. It adds an LLM call (about 2-4 s) per query, so the current approach is deterministic: synonym rules (`rag/retrieval/synonyms.toml`) and sibling expansion of numbered step sequences.
 
 ### 4.4 Pipeline (LangGraph) with confidence gates
 Version C is a **gated pipeline**, not a free-running agent: classify first, route retrieval to the documents relevant for that issue type, then retrieve, grade, draft and verify. A confidence score is computed at every stage. If any stage is below the step threshold, or the overall score is below the overall standard, a human takes over (details in section 4.5).
@@ -225,6 +226,7 @@ Each step ends with something runnable. Steps 1-3 give a working demo; the rest 
 **Files:** `rag/retrieval/`, `rag/generation/`, `rag/chunking/fixed.py`, `rag/ask.py`
 
 ### Step 3: Demo UI v0 (MILESTONE: first demoable product)
+**Status:** built; agentic mode and confidence panel arrive in Steps 5-6.  
 **Build:** Streamlit app: paste a grievance, pick a mode (basic / hybrid / agentic, disabled until step 5), see the answer, cited clauses with last-updated date, and the retrieved chunks. Once confidence fields exist (Steps 5-6), the UI carries them.  
 **Deliverable:** `uv run streamlit run demo/app.py`  
 **Done when:**
@@ -279,7 +281,7 @@ Each step ends with something runnable. Steps 1-3 give a working demo; the rest 
 
 **Files:** `eval/results/REPORT.md`, `README.md`, `docs/`
 
-**Deferred (after the demo):** Celery ingestion, Redis cache, rate limiting, Docker deployment, Neo4j/Elasticsearch, reranker model tuning, document versioning and `as_of` queries, wiring into the Phase 1 auth/multi-user backend, persistent run/trace storage and observability (Langfuse), per-case result archives.
+**Deferred (after the demo):** LLM query expansion (multi-query / HyDE) using the FAST model, run only when retrieval confidence is low (deferred because it adds an LLM call, about 2-4 s, per query; deterministic synonym rules and sibling expansion are the current approach), Celery ingestion, Redis cache, rate limiting, Docker deployment, Neo4j/Elasticsearch, reranker model tuning, document versioning and `as_of` queries, wiring into the Phase 1 auth/multi-user backend, persistent run/trace storage and observability (Langfuse), per-case result archives.
 
 ## 7. Documents to collect
 

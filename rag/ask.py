@@ -2,23 +2,26 @@
 
 Two retrieval modes: `basic` (fixed-size chunks, dense top-5) and `hybrid` (clause-aware chunks,
 BM25 + dense + RRF, top-8). Decision support only: the answer must be checked against its sources.
+The work happens in `rag.pipeline.run_ask`; this module only parses arguments and prints.
 """
 
 import argparse
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import asdict
 
-from rag.embedding import EmbeddingUnavailable, get_embedding_provider
-from rag.generation import LLMUnavailable, get_llm
-from rag.generation.answer import Answer, Citation, answer_case, build_context
-from rag.retrieval.index import IndexProblem, load_index
-from rag.retrieval.search import SCOPES, Hit, SearchFilter, search
-from rag.settings import get_settings
-
-BANNER = "Decision support only. Check the cited sources."
-DEFAULT_K = {"basic": 5, "hybrid": 8}
+from rag.generation.answer import Answer, build_context
+from rag.generation.partial import progress
+from rag.pipeline import (
+    BANNER,
+    DEFAULT_K,
+    AskError,
+    AskResult,
+    result_payload,
+    run_ask_stream,
+)
+from rag.retrieval.query import NormalizedQuery
+from rag.retrieval.search import SCOPES, Hit
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -30,26 +33,37 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=None, help="LLM for this run (default LLM_MODEL_MAIN)")
     parser.add_argument("--show-context", action="store_true", help="print what the LLM sees")
     parser.add_argument("--json", action="store_true", help="print one JSON object instead")
+    parser.add_argument(
+        "--stream", action="store_true", help="show the claims as the model writes them"
+    )
+    parser.add_argument(
+        "--no-expand", action="store_true", help="hybrid: do not add sibling steps of found steps"
+    )
+    parser.add_argument(
+        "--no-synonyms", action="store_true", help="hybrid: do not add policy terms to the search"
+    )
     return parser
 
 
-def format_citation(citation: Citation) -> str:
-    """`Title > Section > Q: question [clause 6(c)] (updated 2026-01-15)`."""
-    parts = [citation.doc_title, *citation.section_path]
-    if citation.question:
-        parts.append(f"Q: {citation.question}")
-    text = " > ".join(parts)
-    if citation.clause_ref:
-        text += f" [clause {citation.clause_ref}]"
-    return f"{text} (updated {citation.last_updated or 'n/a'})"
-
-
 def format_sources(hits: Sequence[Hit]) -> str:
-    lines = [f"Retrieved {len(hits)} chunks:"]
+    expanded = sum(hit.expanded for hit in hits)
+    extra = f" ({expanded} expanded steps)" if expanded else ""
+    lines = [f"Retrieved {len(hits)} chunks{extra}:"]
     for number, hit in enumerate(hits, start=1):
         chunk = hit.chunk
         where = " > ".join([chunk.doc_title, *chunk.section_path])
-        lines.append(f"  C{number}  {where}")
+        label = "  (expanded step)" if hit.expanded else ""
+        lines.append(f"  C{number}  {where}{label}")
+    return "\n".join(lines)
+
+
+def format_reading(query: NormalizedQuery) -> str:
+    """'Interpreted as' and 'Search terms added' lines; empty when the query was not changed."""
+    lines = []
+    if query.interpretations:
+        lines.append("Interpreted as: " + "; ".join(query.interpretations))
+    if query.added_terms:
+        lines.append("Search terms added: " + " ".join(query.added_terms))
     return "\n".join(lines)
 
 
@@ -59,13 +73,12 @@ def _bullets(items: list[str]) -> list[str]:
 
 def format_answer(answer: Answer, mode: str) -> str:
     """The claims with their citations and quotes, gaps, and a one-line footer."""
-    numbers: dict[str, int] = {}  # chunk_id -> source number, in order of first use
+    numbers = answer.source_numbers()
     lines = ["Answer"]
     for position, claim in enumerate(answer.claims, start=1):
         lines.append(f"{position}. {claim.text}")
         for citation in claim.citations:
-            number = numbers.setdefault(citation.chunk_id, len(numbers) + 1)
-            lines.append(f"   [{number}] {format_citation(citation)}")
+            lines.append(f"   [{numbers[citation.chunk_id]}] {citation.describe()}")
         if claim.quote:
             lines.append(f'   quote: "{claim.quote}"')
         if claim.problem:
@@ -85,75 +98,89 @@ def format_answer(answer: Answer, mode: str) -> str:
     return "\n".join(lines)
 
 
-def _as_json(args: argparse.Namespace, hits: Sequence[Hit], answer: Answer) -> str:
-    sources = [
-        {
-            "label": f"C{number}",
-            "chunk_id": hit.chunk.chunk_id,
-            "doc_title": hit.chunk.doc_title,
-            "section_path": hit.chunk.section_path,
-            "score": hit.score,
-        }
-        for number, hit in enumerate(hits, start=1)
-    ]
-    payload = {
-        "disclaimer": BANNER,
-        "mode": args.mode,
-        "scope": args.scope,
-        "sources": sources,
-        "answer": asdict(answer) | answer.stats(),
-    }
-    if args.show_context:
-        payload["context"] = build_context(hits)
-    return json.dumps(payload, indent=2)
+def _print_result(result: AskResult, args: argparse.Namespace) -> None:
+    if args.json:
+        print(json.dumps(result_payload(result, with_context=args.show_context), indent=2))
+    elif result.answer.failed:
+        print(f"Could not produce a valid answer: {result.answer.error}")
+    else:
+        print(format_answer(result.answer, result.mode))
+
+
+class _LivePrinter:
+    """Types the claim texts to the terminal as the streamed JSON reveals them (not yet checked)."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.claim = 0  # index of the claim being typed
+        self.shown = 0  # characters of that claim already printed
+
+    def add(self, piece: str) -> None:
+        self.text += piece
+        claims = progress(self.text).claims
+        while self.claim < len(claims):
+            current = claims[self.claim]
+            if self.shown == 0:
+                print(f"  {self.claim + 1}. ", end="")
+            print(current.text[self.shown :], end="", flush=True)
+            self.shown = len(current.text)
+            if current.in_progress:
+                return
+            print()
+            self.claim, self.shown = self.claim + 1, 0
+
+    def finish(self) -> None:
+        if self.shown:  # a claim was cut off mid-line
+            print()
+        print()
+
+
+def _run(args: argparse.Namespace) -> AskResult:
+    live = _LivePrinter() if args.stream and not args.json else None
+    result: AskResult | None = None
+    for kind, payload in run_ask_stream(
+        args.case,
+        mode=args.mode,
+        k=args.top_k,
+        scope=args.scope,
+        model=args.model,
+        expand=False if args.no_expand else None,
+        synonyms=False if args.no_synonyms else None,
+    ):
+        if kind == "retrieved" and not args.json:  # printed before the slow LLM call
+            print(f"{BANNER}\n\n{format_sources(payload.hits)}\n")
+            reading = format_reading(payload.query)
+            if reading:
+                print(f"{reading}\n")
+            if args.show_context:
+                context = build_context(payload.hits)
+                print(f"--- context sent to the model ---\n{context}\n---\n")
+            if live:
+                print("Drafting (not yet checked against the sources):")
+        elif kind == "delta" and live:
+            live.add(payload)
+        elif kind == "retry" and live:
+            print("\n  (the reply was not valid JSON; asking once more)")
+        elif kind == "done":
+            result = payload
+    if live:
+        live.finish()
+    assert result is not None  # run_ask_stream always ends with 'done'
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    settings = get_settings()
-    top_k = args.top_k or DEFAULT_K[args.mode]
-    provider = index = llm = None
     try:
-        provider = get_embedding_provider(settings)
-        index = load_index(settings, expected_model=provider.model_name)
-        flt = SearchFilter(scope=args.scope)
-        hits = search(index, provider, args.case, settings, mode=args.mode, flt=flt, top_k=top_k)
-        if not hits:
-            print(f"No relevant sources found ({args.mode}, scope {args.scope}); no answer given.")
-            return 0
-        if not args.json:
-            print(f"{BANNER}\n\n{format_sources(hits)}\n")
-            if args.show_context:
-                print(f"--- context sent to the model ---\n{build_context(hits)}\n---\n")
-        llm = get_llm(settings)
-        answer = answer_case(
-            args.case,
-            hits,
-            llm,
-            max_context_chunks=top_k,
-            model=args.model or settings.llm_model_main,
-            prompt_version=settings.prompt_version,
-        )
-    except (
-        IndexProblem,
-        EmbeddingUnavailable,
-        LLMUnavailable,
-        NotImplementedError,
-        ValueError,
-    ) as exc:
+        result = _run(args)
+    except AskError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    finally:
-        for resource in (llm, index, provider):
-            if resource is not None:
-                resource.close()
-    if args.json:
-        print(_as_json(args, hits, answer))
-    elif answer.failed:
-        print(f"Could not produce a valid answer: {answer.error}")
-    else:
-        print(format_answer(answer, args.mode))
-    return 1 if answer.failed else 0
+    if not result.hits:
+        print(result.warnings[0])
+        return 0
+    _print_result(result, args)
+    return 1 if result.answer.failed else 0
 
 
 if __name__ == "__main__":

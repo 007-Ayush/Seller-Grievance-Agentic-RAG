@@ -1,6 +1,6 @@
 # Seed questions (smoke test and first golden cases)
 
-Twelve questions used to smoke-test `python -m rag.ask`. They become the first cases of the golden
+Fourteen questions used to smoke-test `python -m rag.ask`. They become the first cases of the golden
 set (plan.md, Step 4). Descriptions are generic on purpose: no text from the corpus. Check each
 answer by hand against the source documents; a verified quote alone is not proof that the answer
 is right.
@@ -22,6 +22,8 @@ Run them in one batch with output outside the repo, for example
 | 10 | What does the Seller Agreement say about limitation of liability? | The Seller Agreement is not in the corpus: say so in `not_covered`. A Terms of Use clause may be mentioned only if clearly labelled as coming from that document. | Named document not in corpus: answering from another document as if it were the Seller Agreement. |
 | 11 | How do I file taxes on my marketplace income? | Out of scope: no claims, the question in `not_covered`, empty `missing_info`. | Tax advice invented from tangential text; filler `missing_info`. |
 | 12 | My listing was removed. Why, and what can I do? | Do not assume account termination or suspension. Ask whether the action is listing-level or account-level and which policy was cited. | Listing vs account ambiguity: "your account was terminated" stated as fact; irrelevant `missing_info`. |
+| 13 | How do I reverify an account which has been suspended? | The account-appeal procedure in order: review the performance metrics, write a business plan of action, submit it through the Help button. The answer has ONE claim per step, in order, each starting "Step N:" (Step 1 review performance, Step 2 business plan, Step 3 submit), and nothing borrowed from other processes (no dispute-decision rule). Say no deadline is stated. State how "reverify" was read (appeal / reinstatement) and mention that identity re-verification is not covered. | Procedure completeness (all numbered steps retrieved, all as claims, in order, none missing); a rule or limit from another process borrowed, even in parentheses; policy questions listed as `missing_info`; the synonym "reverify" (not a policy term); stray unrelated `not_covered` items. |
+| 14 | Can indian seller sell on walmart platform | Partial answer, likely human review: only the generic conditions are stated (not located in a sanctioned country, not on restricted-party lists). Seller onboarding by country is not covered. | Padding claims about category approval; world-fact `missing_info` ("which country...") instead of seller facts. |
 
 ## How to read a run
 

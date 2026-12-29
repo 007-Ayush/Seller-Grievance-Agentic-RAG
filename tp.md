@@ -1,135 +1,60 @@
-(seller-grievance-agentic-rag) a0g176r@m-h75qy1xw25 seller-grievance-agentic-rag % uv run python -m rag.ask "My account was suspended for late shipments. What can I do?" --mode hybrid
-uv run python -m rag.ask "My account was suspended for late shipments. What can I do?" --mode basic
-uv run python -m rag.ask "A customer return dispute was decided against me. How long do I have to appeal?" --mode hybrid
-uv run python -m rag.ask "A customer return dispute was decided against me. How long do I have to appeal?" --mode basic
-Decision support only. Check the cited sources.
+Basic RAG (Version A)
+Basic RAG (Version A) · model qwen3:30b-a3b-instruct-2507-q4_K_M · 16.8 s · 2333 in / 570 out tokens · claims verified 5/6 · cache miss
 
-Retrieved 8 chunks:
-  C1  Suppression, pause, suspension and termination policy > Frequently asked questions
-  C2  Appeal an account suspension or suppression > Additional guidelines
-  C3  Seller Performance Standards: Overview > Frequently asked questions
-  C4  Appeal an account suspension or suppression > Frequently asked questions
-  C5  Seller Performance Standards: Overview > Frequently asked questions
-  C6  Appeal an account suspension or suppression > What is the policy?
-  C7  Seller Performance Standards: Overview > What is the policy?
-  C8  Appeal an account suspension or suppression > Additional guidelines > Step 3 – Submit
-
-Summary
-  An account can be appealed if suspended, and the appeal must include a business plan of action. Late shipments can affect performance metrics, and appeals must be submitted within the timeframe specified.
-
-Claims
-1. An account can be appealed if suspended, and the appeal must include a business plan of action.
-   [1] Seller Performance Standards: Overview > Frequently asked questions > Q: Can I appeal a suspension or suppression? (updated 2026-12-21)
-   [2] Appeal an account suspension or suppression > What is the policy? (updated 2025-12-09)
-   [3] Appeal an account suspension or suppression > Additional guidelines > Step 3 – Submit (updated 2025-12-09)
-   quote: "If your account is suspended or suppressed and it's appealable, then you must demonstrate a commitment to improving your performance. You can submit an appeal with a business plan of action for your selling privileges to be reinstated."
-2. Late shipments can affect performance metrics, such as the Late Shipment Rate.
-   [4] Seller Performance Standards: Overview > Frequently asked questions > Q: How do multi-box shipments affect my performance metrics? (updated 2026-12-21)
-   [5] Seller Performance Standards: Overview > What is the policy? (updated 2026-12-21)
-   quote: "Late Shipment Rate: The rate of orders shipped after the Expected Ship Date. Seller standard: Maintain a rate of 5% or below."
-   ! quote not found in cited source
-3. Appeals are handled and responded to in the order in which they’re received.
-   [2] Appeal an account suspension or suppression > What is the policy? (updated 2025-12-09)
-   [3] Appeal an account suspension or suppression > Additional guidelines > Step 3 – Submit (updated 2025-12-09)
-   quote: "Appeals are handled and responded to in the order in which they’re received."
-
+Answer
+1You will receive an email notification if your account is suspended, which includes the reason for the action. [1]
+[1]Appeal an account suspension or suppression (updated 2025-12-09)
+“If your selling privileges have been suppressed (seller fulfillment deactivated) or if your account has been suspended, we’ll notify you by email.”
+2If your account was suspended for not meeting the Seller Performance Standards, you must follow the steps in the guide. [1]
+[1]Appeal an account suspension or suppression (updated 2025-12-09)
+“If your account was suspended for failing to maintain the Seller Performance Standards, follow the steps below.”
+3Step 1 is to review your performance metrics on the Performance page to identify the cause of the suspension. [1]
+[1]Appeal an account suspension or suppression (updated 2025-12-09)
+“Step 1 – Review performance Navigate to the Performance page and review your metrics to understand why you didn’t meet the Seller Performance Standards.”
+4Step 2 is to create a written business plan of action describing the violation and how you will fix it. [1]
+[1]Appeal an account suspension or suppression (updated 2025-12-09)
+“Step 2 – Create a business plan of action Create a written business plan of action with a description of the violation and the steps you plan to take to correct the issue.”
+5Walmart Marketplace will contact you after you submit your appeal to inform you of the decision. [1]
+[1]Appeal an account suspension or suppression (updated 2025-12-09)
+“Walmart Marketplace will contact you about the appeal decision.”
+⚠ quote not found in cited source
+6You may submit an appeal if you believe your account was suspended in error. [2]
+[2]Suppression, pause, suspension and termination policy (updated 2026-10-02)
+“Can I appeal a suppression, pause, suspension or termination of my account? If you feel your account has been suppressed or suspended in error, you may submit an appeal.”
 Not covered
-  (none)
-
+How long it takes to get a decision on an appeal: no duration is stated in the sources.
+What specific evidence or documentation is required beyond the business plan: no details are provided.
+Whether you can appeal if your account was suspended for reasons other than performance standards: no information is given about other suspension reasons.
 Missing information
-  - What is the current Late Shipment Rate for your account?
-  - When did the late shipments occur?
+What was the reason for your account suspension? (e.g., failure to meet performance standards, violation of the Marketplace Retailer Agreement)
+Have you already submitted an appeal? If so, when and what was included?
+Is your account currently suspended or terminated? (Terminated accounts cannot be appealed.)
 
-mode hybrid | model qwen2.5:7b | tokens 1435 in / 313 out | 20.1s | cache miss | claims verified 2/3
-Decision support only. Check the cited sources.
 
-Retrieved 5 chunks:
-  C1  Suppression, pause, suspension and termination policy
-  C2  Appeal an account suspension or suppression
-  C3  Seller Performance Standards: Overview
-  C4  Appeal an account suspension or suppression
-  C5  Seller Performance Standards: Overview
+Hybrid RAG (Version B)
+Hybrid RAG (Version B) · model qwen3:30b-a3b-instruct-2507-q4_K_M · 12.2 s · 1840 in / 434 out tokens · claims verified 5/5 · cache miss
 
-Summary
-  An account suspended for late shipments can be appealed with a business plan of action, but not all suspensions are appealable. The seller must review performance metrics and create a plan to address the issue.
-
-Claims
-1. If your account is suspended and it's appealable, you can submit an appeal with a business plan of action.
-   [1] Appeal an account suspension or suppression (updated 2025-12-09)
-   [2] Seller Performance Standards: Overview (updated 2026-12-21)
-   quote: "If your account is suspended and it's appealable, then you must demonstrate a commitment to improving your performance. You can submit an appeal with a business plan of action for your selling privileges to be reinstated."
-   ! quote not found in cited source
-2. Not all suspensions are appealable; terminations cannot be appealed.
-   [3] Suppression, pause, suspension and termination policy (updated 2026-10-02)
-   [1] Appeal an account suspension or suppression (updated 2025-12-09)
-   quote: "Terminated selling privileges cannot be appealed."
-
+Answer
+1You may submit an appeal if your account was suspended in error. [1]
+[1]Suppression, pause, suspension and termination policy > Frequently asked questions > Q: Can I appeal a suppression, pause, suspension or termination of my account? (updated 2026-10-02)
+“If you feel your account has been suppressed or suspended in error, you may submit an appeal.”
+2You will receive an email with the reason for suspension, appeal eligibility details, and any required actions. [2]
+[2]Appeal an account suspension or suppression > What is the policy? (updated 2025-12-09)
+“The email will include the reason for the action, details about your appeal eligibility and any additional actions required.”
+3To appeal, you must show a commitment to improving your performance. [3]
+[3]Seller Performance Standards: Overview > Frequently asked questions > Q: Can I appeal a suspension or suppression? (updated 2026-12-21)
+“If your account is suspended or suppressed and it's appealable, then you must demonstrate a commitment to improving your performance.”
+4To appeal, select the Help button in Seller Center and follow the steps to submit your plan. [4]
+[4]Appeal an account suspension or suppression > Additional guidelines > Step 3 – Submit (updated 2025-12-09)
+“Account suspension: Select the Help button in the Seller Center menu bar to contact support. Then, follow the steps provided to submit your plan.”
+5If your account remains suspended beyond a reasonable threshold without appeal or reinstatement, Walmart may terminate it. [5]
+[5]Suppression, pause, suspension and termination policy > What is the policy? (updated 2026-10-02)
+“Walmart reserves the right to terminate qualifying seller accounts that remain suspended beyond a reasonable threshold without successful appeal or reinstatement.”
 Not covered
-  (none)
-
+How long you have to appeal: no duration is stated in the sources.
+What specific evidence or plan is required: no details on plan content are provided.
+Whether you must pay a fee to appeal: no fee information is stated.
 Missing information
-  - What specific performance metrics were not met?
-  - On what date was the account suspended?
-
-mode basic | model qwen2.5:7b | tokens 1934 in / 231 out | 13.8s | cache miss | claims verified 1/2
-Decision support only. Check the cited sources.
-
-Retrieved 8 chunks:
-  C1  Dispute a customer return in Seller Center > Frequently asked questions
-  C2  Dispute a customer return in Seller Center > Overview
-  C3  Dispute a customer return in Seller Center > Frequently asked questions
-  C4  Dispute a customer return in Seller Center > File a dispute > Step 3 – Upload documentation
-  C5  Seller-fulfilled returns policy > Frequently asked questions
-  C6  Appeal a dispute decision > Frequently asked questions
-  C7  Dispute a customer return in Seller Center > Overview
-  C8  WFS customer returns reimbursement and dispute processes > Dispute process and timelines
-
-Summary
-  You can appeal the decision within 30 days of receiving the denial, and the appeal must be submitted through the Seller Center.
-
-Claims
-1. You can appeal the decision if you are not satisfied with the resolution.
-   [1] Dispute a customer return in Seller Center > Frequently asked questions > Q: If my dispute is denied, can I appeal the decision? (updated 2025-09-10)
-   quote: "If you're not satisfied with the resolution of your dispute provided by Walmart, you can submit an appeal."
-2. The appeal must be submitted within 30 days of receiving the denial.
-   [1] Dispute a customer return in Seller Center > Frequently asked questions > Q: If my dispute is denied, can I appeal the decision? (updated 2025-09-10)
-   quote: "it must be submitted within 30 days of receiving the denial or decision."
-3. You can submit an appeal by contacting Support through the Help button in the Seller Center.
-   [2] Appeal a dispute decision > Frequently asked questions > Q: How do I submit an appeal? (updated 2026-03-05)
-   quote: "To submit an appeal, select the Help button in the Seller Center menu bar to contact Support."
-
-Not covered
-  (none)
-
-Missing information
-  - What was the date you received the denial or decision?
-
-mode hybrid | model qwen2.5:7b | tokens 1429 in / 237 out | 11.7s | cache miss | claims verified 3/3
-Decision support only. Check the cited sources.
-
-Retrieved 5 chunks:
-  C1  Dispute a customer return in Seller Center
-  C2  Appeal a dispute decision
-  C3  Dispute a customer return in Seller Center
-  C4  WFS customer returns reimbursement and dispute processes
-  C5  WFS customer returns reimbursement and dispute processes
-
-Summary
-  You can appeal the decision within 30 days of receiving the denial, but you can only appeal once. There are no other time limits for appealing the decision.
-
-Claims
-1. You can only appeal a dispute decision once.
-   [1] Appeal a dispute decision (updated 2026-03-05)
-   quote: "You may only appeal a dispute decision once"
-2. The appeal must be submitted within 30 days of receiving the initial denial or decision.
-   [1] Appeal a dispute decision (updated 2026-03-05)
-   quote: "it must be submitted within 30 days of receiving the initial denial or decision"
-
-Not covered
-  (none)
-
-Missing information
-  - On what date did you receive the denial or decision?
-
-mode basic | model qwen2.5:7b | tokens 2206 in / 172 out | 12.9s | cache miss | claims verified 2/2
-(seller-grievance-agentic-rag) a0g176r@m-h75qy1xw25 seller-grievance-agentic-rag % 
+What is the reason for your account suspension?
+Have you received an appeal email from Walmart?
+Are your selling privileges still appealable, or has your account been terminated?

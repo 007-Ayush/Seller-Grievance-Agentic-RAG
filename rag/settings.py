@@ -25,6 +25,12 @@ class RagSettings(BaseSettings):
     rrf_k: int = 60
     dense_top_n: int = 20
     bm25_top_n: int = 20
+    # Hybrid-only retrieval helpers (both deterministic, no LLM call). Basic mode ignores them.
+    expand_siblings: bool = True  # add the other numbered steps of a retrieved step
+    expand_top_n: int = 8  # only the best N hits can pull their siblings in (8 = every hybrid hit)
+    expand_max: int = 4  # at most this many chunks added in total
+    expand_max_tokens: int = 700  # approx tokens of added chunks in total
+    query_synonyms: bool = True  # append policy terms for the seller's wording (synonyms.toml)
 
     # Local LLM (Ollama). Two model slots: `main` writes answers, `fast` is for cheap steps
     # (classify, grade) in later steps. Both can be overridden by LLM_MODEL_MAIN / LLM_MODEL_FAST.
@@ -33,10 +39,10 @@ class RagSettings(BaseSettings):
     llm_model_fast: str = "qwen2.5:7b"
     ollama_host: str = "http://127.0.0.1:11434"
     llm_num_ctx: int = 8192
-    llm_max_tokens: int = 1000  # 3-6 claims with quotes need more room than the first 700
+    llm_max_tokens: int = 1400  # up to 8 claims with quotes (a numbered procedure) need room
     llm_timeout_s: int = 180
     llm_cache_dir: Path = Path("data/cache/llm")  # one sqlite file of temperature-0 replies
-    prompt_version: str = "answer_v3"  # file name (without .md) in rag/generation/prompts/
+    prompt_version: str = "answer_v4"  # file name (without .md) in rag/generation/prompts/
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

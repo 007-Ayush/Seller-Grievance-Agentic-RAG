@@ -13,17 +13,17 @@ free-text summary: nothing in the answer is unchecked prose.
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Generator, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from rag.chunking.models import Chunk
-from rag.generation.llm import LLMProvider, LLMResult
+from rag.generation.llm import Delta, LLMProvider, LLMResult, LLMUnavailable
 from rag.retrieval.search import Hit
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-DEFAULT_PROMPT_VERSION = "answer_v3"
+DEFAULT_PROMPT_VERSION = "answer_v4"
 RETRY_NOTE = (
     "\n\nYour previous reply was not valid JSON. "
     "Return valid JSON only, matching the schema, and nothing else."
@@ -72,6 +72,16 @@ class Citation:
     last_updated: str | None
     chunk_id: str
     question: str | None = None  # FAQ chunks: the question this chunk answers
+
+    def describe(self) -> str:
+        """`Title > Section > Q: question [clause 6(c)] (updated 2026-01-15)`."""
+        parts = [self.doc_title, *self.section_path]
+        if self.question:
+            parts.append(f"Q: {self.question}")
+        text = " > ".join(parts)
+        if self.clause_ref:
+            text += f" [clause {self.clause_ref}]"
+        return f"{text} (updated {self.last_updated or 'n/a'})"
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,14 @@ class Answer:
         if not self.citations_emitted:
             return 0.0 if self.claims else 1.0
         return valid / self.citations_emitted
+
+    def source_numbers(self) -> dict[str, int]:
+        """chunk_id -> display number [1], [2], ... in order of first use across the claims."""
+        numbers: dict[str, int] = {}
+        for claim in self.claims:
+            for citation in claim.citations:
+                numbers.setdefault(citation.chunk_id, len(numbers) + 1)
+        return numbers
 
     def stats(self) -> dict[str, Any]:
         return {
@@ -275,6 +293,105 @@ def load_prompt(version: str = DEFAULT_PROMPT_VERSION) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _answer_from_reply(
+    text: str, chunks: dict[str, Chunk], results: list[LLMResult]
+) -> Answer | None:
+    """The checked `Answer` for one reply, or None when the reply is not usable JSON."""
+    try:
+        data = _parse(text)
+    except ValueError:  # includes json.JSONDecodeError
+        return None
+    claims, emitted = _claims(data["claims"], chunks)
+    return Answer(
+        claims=claims,
+        not_covered=_strings(data.get("not_covered")),
+        missing_info=_strings(data.get("missing_info")),
+        citations_emitted=emitted,
+        **_usage(results),
+    )
+
+
+def _stream_reply(
+    llm: LLMProvider, system: str, user: str, model: str | None
+) -> Generator[tuple[str, Any], None, LLMResult]:
+    """Yield ('delta', text) for each piece of one streamed reply; return the complete result."""
+    result: LLMResult | None = None
+    for event in llm.stream(system, user, model=model, schema=ANSWER_SCHEMA, temperature=0.0):
+        if isinstance(event, Delta):
+            yield ("delta", event.text)
+        else:
+            result = event.result
+    if result is None:
+        raise LLMUnavailable("the model stream ended without a complete reply")
+    return result
+
+
+def _interpretation_block(interpretations: Sequence[str], ambiguous: bool) -> str:
+    """One line (plus a blank line) on how the seller's wording was read; '' when nothing was."""
+    if not interpretations:
+        return ""
+    line = f"Interpretation of the seller's wording: {'; '.join(interpretations)}."
+    if ambiguous:
+        line += (
+            " If the question is ambiguous, state this interpretation in `not_covered` "
+            "and say what the sources do not cover for the other meaning."
+        )
+    return line + "\n\n"
+
+
+def answer_case_stream(
+    case_text: str,
+    hits: Sequence[Hit],
+    llm: LLMProvider,
+    *,
+    max_context_chunks: int = 8,
+    model: str | None = None,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
+    interpretations: Sequence[str] = (),
+    ambiguous: bool = False,
+) -> Iterator[tuple[str, Any]]:
+    """Answer `case_text` from the first `max_context_chunks` hits, with checked citations.
+
+    `interpretations` are notes on how the seller's wording was read (synonym rules); they go to
+    the model as one extra line, with a short instruction when `ambiguous`.
+
+    Yields ('delta', text) while the model writes, then ('done', Answer). An unparseable reply is
+    retried once (temperature 0, same prompt plus a short note; not streamed, announced by a
+    ('retry', None) event); if that fails too, the final `Answer` has `error` set and nothing else.
+    The last event is always 'done'.
+    """
+    used = list(hits[:max_context_chunks])
+    if not used:
+        yield ("done", Answer(error="no retrieved context to answer from"))
+        return
+    chunks = {f"C{i}": hit.chunk for i, hit in enumerate(used, start=1)}
+    system = load_prompt(prompt_version)
+    user = (
+        f"CASE:\n{case_text.strip()}\n\n"
+        f"{_interpretation_block(interpretations, ambiguous)}"
+        f"CONTEXT:\n{build_context(used)}"
+    )
+    results: list[LLMResult] = []
+    for attempt, prompt in enumerate((user, user + RETRY_NOTE)):
+        if attempt == 0:
+            result = yield from _stream_reply(llm, system, prompt, model)
+        else:
+            yield ("retry", None)
+            result = llm.complete(
+                system, prompt, model=model, schema=ANSWER_SCHEMA, temperature=0.0
+            )
+        results.append(result)
+        answer = _answer_from_reply(result.text, chunks, results)
+        if answer is not None:
+            yield ("done", answer)
+            return
+    error = (
+        "the model did not return valid JSON twice in a row "
+        "(if replies look cut off, raise LLM_MAX_TOKENS)"
+    )
+    yield ("done", Answer(error=error, **_usage(results)))
+
+
 def answer_case(
     case_text: str,
     hits: Sequence[Hit],
@@ -283,38 +400,21 @@ def answer_case(
     max_context_chunks: int = 8,
     model: str | None = None,
     prompt_version: str = DEFAULT_PROMPT_VERSION,
+    interpretations: Sequence[str] = (),
+    ambiguous: bool = False,
 ) -> Answer:
-    """Answer `case_text` from the first `max_context_chunks` hits, with checked citations.
-
-    An unparseable reply is retried once (temperature 0, same prompt plus a short note); if that
-    fails too, the returned `Answer` has `error` set and nothing else.
-    """
-    used = list(hits[:max_context_chunks])
-    if not used:
-        return Answer(error="no retrieved context to answer from")
-    chunks = {f"C{i}": hit.chunk for i, hit in enumerate(used, start=1)}
-    system = load_prompt(prompt_version)
-    user = f"CASE:\n{case_text.strip()}\n\nCONTEXT:\n{build_context(used)}"
-    results: list[LLMResult] = []
-    for prompt in (user, user + RETRY_NOTE):
-        result = llm.complete(
-            system, prompt, model=model, schema=ANSWER_SCHEMA, temperature=0.0
-        )
-        results.append(result)
-        try:
-            data = _parse(result.text)
-        except ValueError:  # includes json.JSONDecodeError
-            continue
-        claims, emitted = _claims(data["claims"], chunks)
-        return Answer(
-            claims=claims,
-            not_covered=_strings(data.get("not_covered")),
-            missing_info=_strings(data.get("missing_info")),
-            citations_emitted=emitted,
-            **_usage(results),
-        )
-    error = (
-        "the model did not return valid JSON twice in a row "
-        "(if replies look cut off, raise LLM_MAX_TOKENS)"
-    )
-    return Answer(error=error, **_usage(results))
+    """Answer `case_text` in one go: the last event of `answer_case_stream`."""
+    answer = Answer(error="no answer was produced")
+    for kind, payload in answer_case_stream(
+        case_text,
+        hits,
+        llm,
+        max_context_chunks=max_context_chunks,
+        model=model,
+        prompt_version=prompt_version,
+        interpretations=interpretations,
+        ambiguous=ambiguous,
+    ):
+        if kind == "done":
+            answer = payload
+    return answer

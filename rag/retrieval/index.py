@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from rag.chunking.models import Chunk
+from rag.retrieval.siblings import SiblingMap, build_sibling_map
 from rag.settings import RagSettings
 
 COLLECTION = "chunks"
@@ -186,7 +187,11 @@ def _write_bm25(chunks: list[Chunk], settings: RagSettings) -> None:
 
 
 class Index:
-    """A loaded index: the chunk list, a BM25 model and (lazily) the embedded Qdrant client."""
+    """A loaded index: the chunk list, a BM25 model and (lazily) the embedded Qdrant client.
+
+    `siblings` maps (doc_id, parent section path) to the step chunks under it, built from the
+    chunk payloads already stored for BM25 (see `rag.retrieval.siblings`).
+    """
 
     def __init__(
         self, info: IndexInfo, chunks: list[Chunk], bm25: Any, settings: RagSettings
@@ -194,6 +199,7 @@ class Index:
         self.info = info
         self.chunks = chunks
         self.bm25 = bm25
+        self.siblings: SiblingMap = build_sibling_map(chunks)
         self._settings = settings
         self._client: Any = None
 

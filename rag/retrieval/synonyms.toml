@@ -1,0 +1,58 @@
+# Query synonym rules: the seller's wording -> the terms the policy documents use.
+#
+# Matched on word boundaries against the lowercased question (so "fee" does not match "coffee").
+# Fields per [[rule]]:
+#   triggers   lowercase words or phrases; the rule fires when any one of them is in the question
+#   adds       policy terms appended to the search text (the question itself is never changed)
+#   note       optional human text, shown as "Interpreted as: ..." and given to the answer model
+#   ambiguous  optional; true when the wording can also mean something the sources may not cover
+# At most 12 added words per query in total (see rag/retrieval/query.py), rules in file order.
+
+[[rule]]
+triggers = ["reverify", "re-verify", "reverification", "reactivate", "reactivation", "reinstate", "unsuspend", "restore account", "restore my account", "get my account back"]
+adds = "appeal reinstatement reinstated suspension suspended"
+note = "'reverify' (or similar wording) read as appeal / reinstatement of a suspended account; identity re-verification may also be meant, and the sources may not cover it"
+ambiguous = true
+
+[[rule]]
+triggers = ["banned", "blocked", "deactivated", "locked"]
+adds = "suspension suspended suppression termination"
+note = "'banned / blocked / deactivated / locked' read as account suspension or termination"
+
+[[rule]]
+triggers = ["delisted", "takedown", "listing removed", "listing was removed", "removed listing"]
+adds = "listing removed prohibited products suppression"
+note = "'delisted / takedown' read as a removed or suppressed listing"
+
+[[rule]]
+triggers = ["late shipping", "late delivery", "late shipment", "late shipments"]
+adds = "Late Shipment Rate On-Time Delivery Rate"
+
+[[rule]]
+triggers = ["cancelled orders", "canceled orders"]
+adds = "Cancellation Rate"
+
+[[rule]]
+triggers = ["fee", "fees", "commission", "commissions", "charges"]
+adds = "referral fee"
+
+[[rule]]
+triggers = ["chargeback", "chargebacks", "refund dispute"]
+adds = "dispute return reimbursement"
+
+[[rule]]
+triggers = ["seller agreement", "retailer agreement", "marketplace agreement", "terms of use", "terms and conditions"]
+adds = "Seller Agreement Marketplace Retailer Agreement Terms of Use"
+
+[[rule]]
+triggers = ["wfs"]
+adds = "Walmart Fulfillment Services"
+
+[[rule]]
+triggers = ["sfr", "seller fulfilled", "seller-fulfilled"]
+adds = "seller-fulfilled"
+
+[[rule]]
+triggers = ["indian", "india", "country", "overseas", "international seller", "outside the us"]
+adds = "export policy trade sanctions location eligibility"
+note = "'Indian / overseas seller' read as a question about location and country eligibility"

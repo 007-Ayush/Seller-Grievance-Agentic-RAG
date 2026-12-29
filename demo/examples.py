@@ -1,0 +1,32 @@
+"""Seed questions for the demo's example dropdown, read from `eval/seed_questions.md`."""
+
+from pathlib import Path
+
+SEED_PATH = Path(__file__).resolve().parents[1] / "eval" / "seed_questions.md"
+
+# Used only when the seed file is missing or has no table.
+FALLBACK_EXAMPLES = [
+    "My account was suspended. What can I do?",
+    "What is the required Late Shipment Rate to keep my account in good standing?",
+    "My listing was removed. Why, and what can I do?",
+]
+
+
+def parse_seed_questions(markdown: str) -> list[str]:
+    """The question column of every numbered row in the markdown table (`| 1 | question | ...`)."""
+    questions = []
+    for line in markdown.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 2 and cells[0].isdigit():
+            questions.append(cells[1])
+    return questions
+
+
+def load_examples(path: Path = SEED_PATH) -> list[str]:
+    try:
+        questions = parse_seed_questions(path.read_text(encoding="utf-8"))
+    except OSError:
+        questions = []
+    return questions or FALLBACK_EXAMPLES

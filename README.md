@@ -97,6 +97,20 @@ uv run python -m rag.ask "my account was suspended for late shipments" --mode hy
 uv run python -m rag.ask "my account was suspended for late shipments" --mode basic
 ```
 
+## Demo UI
+
+A Streamlit page over the same pipeline: pick a mode, ask, read the cited claims and the retrieved
+chunks. Details in [`docs/demo.md`](docs/demo.md).
+
+```sh
+uv sync
+ollama serve &                          # the UI needs Ollama running
+uv run streamlit run demo/app.py        # opens http://127.0.0.1:8501
+```
+
+Do not run `rag.ingest` while the UI is open: embedded Qdrant allows one process per folder. Stop
+the UI, ingest, start it again.
+
 ## Corpus
 
 Raw real documents are not committed (`data/corpus/real/` is gitignored). See

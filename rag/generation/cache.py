@@ -2,17 +2,21 @@
 
 Key = sha256 of (model, system, user, schema, generation options). A call with temperature above
 zero is meant to vary, so it is never cached (and never served from the cache). Errors are not
-cached either. Standard library only.
+cached either, and neither is a stream that did not finish. `complete` and `stream` share keys, so
+a reply stored by one is a hit for the other. Standard library only.
 """
 
 import hashlib
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from rag.generation.llm import LLMProvider, LLMResult
+from rag.generation.llm import Delta, Done, LLMProvider, LLMResult, StreamEvent
+
+REPLAY_CHUNK_CHARS = 24  # a cache hit is replayed as a few small deltas, not one big one
 
 
 def cache_key(
@@ -39,12 +43,38 @@ class CachedLLM:
         self._default_model = default_model
         self._options = options
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path)
+        # The demo UI runs each script pass in a new thread; calls are serialised by the caller.
+        self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS llm_cache (key TEXT PRIMARY KEY, text TEXT NOT NULL, "
             "model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, "
             "completion_tokens INTEGER NOT NULL)"
         )
+
+    def _key(
+        self,
+        system: str,
+        user: str,
+        model: str | None,
+        schema: dict[str, Any] | None,
+        temperature: float,
+        seed: int | None,
+    ) -> str:
+        options = {**self._options, "temperature": temperature, "seed": seed}
+        return cache_key(model or self._default_model, system, user, schema, options)
+
+    def _lookup(self, key: str) -> tuple[Any, ...] | None:
+        return self._db.execute(
+            "SELECT text, model, prompt_tokens, completion_tokens FROM llm_cache WHERE key = ?",
+            (key,),
+        ).fetchone()
+
+    def _store(self, key: str, result: LLMResult) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?)",
+            (key, result.text, result.model, result.prompt_tokens, result.completion_tokens),
+        )
+        self._db.commit()
 
     def complete(
         self,
@@ -61,23 +91,49 @@ class CachedLLM:
                 system, user, model=model, schema=schema, temperature=temperature, seed=seed
             )
         started = time.perf_counter()
-        options = {**self._options, "temperature": temperature, "seed": seed}
-        key = cache_key(model or self._default_model, system, user, schema, options)
-        row = self._db.execute(
-            "SELECT text, model, prompt_tokens, completion_tokens FROM llm_cache WHERE key = ?",
-            (key,),
-        ).fetchone()
+        key = self._key(system, user, model, schema, temperature, seed)
+        row = self._lookup(key)
         if row is not None:
             return LLMResult(*row, latency_s=time.perf_counter() - started, cached=True)
         result = self._provider.complete(
             system, user, model=model, schema=schema, temperature=temperature, seed=seed
         )
-        self._db.execute(
-            "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?)",
-            (key, result.text, result.model, result.prompt_tokens, result.completion_tokens),
-        )
-        self._db.commit()
+        self._store(key, result)
         return result
+
+    def stream(
+        self,
+        system: str,
+        user: str,
+        *,
+        model: str | None = None,
+        schema: dict[str, Any] | None = None,
+        temperature: float = 0.0,
+        seed: int | None = None,
+    ) -> Iterator[StreamEvent]:
+        """A hit is replayed as small deltas and a `Done(cached=True)`; a miss streams from the
+        provider and is stored only once its `Done` arrives (temperature 0 only).
+        """
+        if temperature > 0:
+            yield from self._provider.stream(
+                system, user, model=model, schema=schema, temperature=temperature, seed=seed
+            )
+            return
+        started = time.perf_counter()
+        key = self._key(system, user, model, schema, temperature, seed)
+        row = self._lookup(key)
+        if row is not None:
+            text = row[0]
+            for start in range(0, len(text), REPLAY_CHUNK_CHARS):
+                yield Delta(text[start : start + REPLAY_CHUNK_CHARS])
+            yield Done(LLMResult(*row, latency_s=time.perf_counter() - started, cached=True))
+            return
+        for event in self._provider.stream(
+            system, user, model=model, schema=schema, temperature=temperature, seed=seed
+        ):
+            if isinstance(event, Done):
+                self._store(key, event.result)
+            yield event
 
     def close(self) -> None:
         self._db.close()

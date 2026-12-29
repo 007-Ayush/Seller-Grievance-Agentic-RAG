@@ -1,5 +1,6 @@
-"""The LLM provider interface: one `complete` call, a result with usage numbers, friendly errors."""
+"""The LLM provider interface: `complete` and `stream`, usage numbers, friendly errors."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -21,6 +22,23 @@ class LLMResult:
     cached: bool = False
 
 
+@dataclass(frozen=True)
+class Delta:
+    """A piece of the reply text, in order."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Done:
+    """The last stream event: the complete reply (its `text` is every `Delta` joined)."""
+
+    result: LLMResult
+
+
+StreamEvent = Delta | Done
+
+
 class LLMProvider(Protocol):
     def complete(
         self,
@@ -33,4 +51,21 @@ class LLMProvider(Protocol):
         seed: int | None = None,
     ) -> LLMResult:
         """One chat completion. `schema` (a JSON schema) asks for structured JSON output."""
+        ...
+
+    def stream(
+        self,
+        system: str,
+        user: str,
+        *,
+        model: str | None = None,
+        schema: dict[str, Any] | None = None,
+        temperature: float = 0.0,
+        seed: int | None = None,
+    ) -> Iterator[StreamEvent]:
+        """Like `complete`, but yields `Delta`s as text arrives and ends with one `Done`.
+
+        A stream that stops before `Done` (error, or the consumer closing it) is incomplete and
+        must never be treated as a reply.
+        """
         ...

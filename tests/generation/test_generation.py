@@ -6,10 +6,12 @@ from dataclasses import replace
 import pytest
 
 import rag.ask as ask
+import rag.pipeline as pipeline
 from rag.chunking.fixed import chunk_fixed
 from rag.chunking.models import Chunk, DocMeta
 from rag.generation import FakeLLM
 from rag.generation.answer import QUOTE_NOT_FOUND, RETRY_NOTE, answer_case
+from rag.pipeline import AskError, AskResources, run_ask
 from rag.retrieval.search import Hit
 from tests.chunking.builders import make_doc, para, sentences
 
@@ -160,10 +162,10 @@ def test_ask_prints_cited_answer_and_skips_the_llm_without_hits(
             )
         ]
     )
-    monkeypatch.setattr(ask, "get_embedding_provider", lambda settings: Closable())
-    monkeypatch.setattr(ask, "load_index", lambda settings, expected_model=None: Closable())
-    monkeypatch.setattr(ask, "search", lambda *args, **kwargs: found)
-    monkeypatch.setattr(ask, "get_llm", lambda settings: llm)
+    monkeypatch.setattr(pipeline, "get_embedding_provider", lambda settings: Closable())
+    monkeypatch.setattr(pipeline, "load_index", lambda settings, expected_model=None: Closable())
+    monkeypatch.setattr(pipeline, "search", lambda *args, **kwargs: found)
+    monkeypatch.setattr(pipeline, "get_llm", lambda settings: llm)
 
     assert ask.main(["my case", "--mode", "basic"]) == 0
     out = capsys.readouterr().out
@@ -178,3 +180,33 @@ def test_ask_prints_cited_answer_and_skips_the_llm_without_hits(
     calls_before = len(llm.calls)
     assert ask.main(["my case"]) == 0
     assert "no answer given" in capsys.readouterr().out and len(llm.calls) == calls_before
+
+
+def test_run_ask_returns_the_full_result_and_leaves_shared_resources_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Index:
+        closed = 0
+
+        def close(self) -> None:
+            self.closed += 1
+
+    claim = {"text": "Sourced.", "citations": ["C1"], "quote": "Rule text 1"}
+    llm = FakeLLM([reply([claim])])
+    index = Index()
+    monkeypatch.setattr(pipeline, "search", lambda *args, **kwargs: list(HITS))
+    # provider is None: `close()` on it would raise, so this also proves the caller's resources
+    # are not closed by run_ask. Only the Qdrant client is released (once, after retrieval).
+    resources = AskResources(provider=None, index=index, llm=llm)
+
+    result = run_ask("my case", mode="basic", resources=resources)
+
+    assert index.closed == 1
+    assert (result.mode, result.scope, result.k) == ("basic", "real", 5)
+    assert [hit.chunk.chunk_id for hit in result.hits] == ["c1", "c2"] and not result.warnings
+    assert result.answer.claims_supported == 1 and result.model
+    assert result.usage.latency_s == result.answer.latency_s
+    assert result.usage.prompt_tokens == result.answer.prompt_tokens
+    assert pipeline.result_payload(result)["sources"][0]["label"] == "C1"
+    with pytest.raises(AskError, match="unknown mode"):
+        run_ask("my case", mode="agentic", resources=resources)
