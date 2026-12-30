@@ -14,3 +14,4 @@ class Hit:
     expanded: bool = False  # added as a neighbour of a retrieved step, not retrieved itself
     expanded_from: str | None = None  # chunk_id of the retrieved step that pulled this one in
     in_procedure: bool = False  # part of a numbered-procedure block (intro + Step 1, 2, 3...)
+    rerank_score: float | None = None  # cross-encoder logit (hybrid with the reranker on)

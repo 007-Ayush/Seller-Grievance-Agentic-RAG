@@ -53,11 +53,12 @@ UI (`Ctrl+C`, then `uv run streamlit run demo/app.py`) after updating the code.
 ## Step sequences and synonyms (hybrid)
 
 Two deterministic helpers, both skipped for basic (the baseline) and both explained in
-[`ask.md`](ask.md). **Expand step sequences** adds the other numbered steps of a found step (and
-the section intro), at most 4 chunks, so a procedure is not cut in half; the context can therefore
-be longer than the *Chunks (k)* slider. **Expand policy synonyms** appends document terms for the
-seller's wording (rules in `rag/retrieval/synonyms.toml`). The same switches exist on the command
-line as `--no-expand` and `--no-synonyms`.
+[`ask.md`](ask.md). **Step expansion** (Procedural questions only / Always / Off) adds the
+other numbered steps of a found step (and the section intro), at most 4 chunks, so a procedure is
+not cut in half; the context can therefore be longer than the *Chunks (k)* slider. **Expand policy
+synonyms** appends document terms for the seller's wording (rules in
+`rag/retrieval/synonyms.toml`). The same switches exist on the command line as `--expand` and
+`--no-synonyms`.
 
 ## Limitations
 

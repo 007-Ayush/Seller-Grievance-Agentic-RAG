@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:  # `streamlit run demo/app.py` only puts demo/ on 
 import streamlit as st  # noqa: E402
 
 from demo.components import (  # noqa: E402
+    EXPAND_LABELS,
     MODE_LABELS,
     inject_css,
     live_html,
@@ -32,7 +33,7 @@ from demo.components import (  # noqa: E402
     render_result,
     sources_html,
 )
-from demo.examples import load_examples  # noqa: E402
+from demo.examples import example_choices, example_label  # noqa: E402
 from rag.generation.partial import progress  # noqa: E402
 from rag.pipeline import (  # noqa: E402
     BANNER,
@@ -72,8 +73,11 @@ class Options:
     ks: dict[str, int]  # {mode: chunks} for each mode to run
     scope: str
     show_chunks: bool
-    expand: bool  # sibling expansion of numbered steps (hybrid only)
+    expand: str  # step expansion for hybrid: 'procedural', 'always' or 'off'
     synonyms: bool  # policy synonyms added to the search (hybrid only)
+    gate: bool  # abstain without calling the model when the evidence is weak (hybrid only)
+    rerank: bool  # re-order the hybrid candidates with the cross-encoder
+    floor: bool  # block unrelated questions: no sources, no model call (basic and hybrid)
 
 
 @dataclass
@@ -102,15 +106,22 @@ def stream_one(slot: Slot, case: str, mode: str, k: int, options: Options) -> As
         mode=mode,
         k=k,
         scope=options.scope,
-        settings=get_settings(),
+        settings=get_settings().model_copy(
+            update={"rerank_enabled": options.rerank, "retrieval_floor_enabled": options.floor}
+        ),
         resources=load_resources(),
         expand=options.expand,
         synonyms=options.synonyms,
+        gate=options.gate,
     )
     reply, note, last_draw = "", GENERATING, 0.0
     for kind, payload in locked_while_retrieving(events):
-        if kind == "retrieved":
-            sources = sources_html(payload.hits, payload.query.interpretations)
+        if kind == "blocked":  # unrelated question: the 'done' event draws the explanation
+            slot.live.caption("No relevant sources found.")
+        elif kind == "retrieved":
+            sources = sources_html(
+                payload.hits, payload.query.interpretations, payload.expansion_note
+            )
             slot.sources.markdown(sources, unsafe_allow_html=True)
             slot.live.markdown(live_html(progress(""), note), unsafe_allow_html=True)
         elif kind in ("delta", "retry"):
@@ -180,28 +191,59 @@ def sidebar() -> Options:
         m: side.slider(label.format(m), 3, 12, DEFAULT_K[m], key=f"k_{m}") for m in modes
     }
     show_chunks = side.checkbox("Show retrieved chunks", value=True)
-    expand = side.checkbox(
-        "Expand step sequences",
-        value=settings.expand_siblings,
-        help="Hybrid only: when a numbered step is found, add its neighbouring steps.",
+    current = settings.expand_mode if settings.expand_siblings else "off"
+    expand = side.selectbox(
+        "Step expansion",
+        list(EXPAND_LABELS),
+        index=list(EXPAND_LABELS).index(current),
+        format_func=EXPAND_LABELS.get,
+        help=(
+            "Hybrid only: when a numbered step is found, add the whole procedure (intro and "
+            "steps). 'Procedural' does it only for how-to questions."
+        ),
     )
     synonyms = side.checkbox(
         "Expand policy synonyms",
         value=settings.query_synonyms,
         help="Hybrid only: add the policy's own terms for the seller's wording to the search.",
     )
+    rerank = side.checkbox(
+        "Rerank with cross-encoder",
+        value=settings.rerank_enabled,
+        help=(
+            "Hybrid only: a local cross-encoder re-orders the top candidates and sharpens the "
+            "abstain gate. Falls back to the plain order if its model is not available."
+        ),
+    )
+    floor = side.checkbox(
+        "Block unrelated questions",
+        value=settings.retrieval_floor_enabled,
+        help=(
+            "Basic and hybrid: when the question is clearly unrelated to every document (the best "
+            "similarity is below a calibrated floor), retrieve nothing, show no sources and do "
+            "not call the model. Separate from the weak-evidence check below."
+        ),
+    )
+    gate = side.checkbox(
+        "Abstain when evidence is weak",
+        value=settings.gate_enabled,
+        help=(
+            "Hybrid only: when the retrieved sources barely match the question, do not call the "
+            "model and show the closest documents instead. Can also silence a valid question."
+        ),
+    )
     side.selectbox(
         "Example questions",
-        [""] + load_examples(),
+        [""] + example_choices(),
         key="example",
-        format_func=lambda q: q[:70] or "Choose an example...",
+        format_func=example_label,
         on_change=use_example,
     )
     side.divider()
     side.caption(f"Model: `{settings.llm_model_main}`")
     side.caption(f"Prompt version: `{settings.prompt_version}`")
     side.caption("More in `docs/demo.md` and `docs/ask.md`.")
-    return Options(ks, scope, show_chunks, expand, synonyms)
+    return Options(ks, scope, show_chunks, expand, synonyms, gate, rerank, floor)
 
 
 def show_last(show_chunks: bool) -> None:

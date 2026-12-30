@@ -3,7 +3,9 @@
 from rag.chunking.models import Chunk
 from rag.retrieval.hit import Hit
 from rag.retrieval.query import MAX_ADDED_WORDS, is_procedural, normalize_query, query_for_mode
+from rag.retrieval.search import expansion_plan
 from rag.retrieval.siblings import build_sibling_map, expand_siblings
+from rag.settings import RagSettings
 
 PARENT = ["Appeal guide"]
 
@@ -69,6 +71,18 @@ def test_a_found_step_becomes_one_ordered_procedure_block_without_duplicates() -
         "g:5", "g:3",
     ]  # fmt: skip  (only the best `top_n` hits can anchor a block)
     assert ids(expand_siblings(hits(FAQ), SIBLINGS, **LIMITS)) == ["g:5"]
+
+
+def test_expansion_runs_only_for_how_to_questions_unless_always() -> None:
+    howto, other = "How do I reverify an account?", "How long do I have to appeal?"
+    assert is_procedural(howto) and not is_procedural(other)
+    settings = RagSettings(expand_mode="procedural", expand_siblings=True)
+    assert expansion_plan(settings, None, is_procedural(howto)) == "on"
+    assert expansion_plan(settings, None, is_procedural(other)) == "skipped"
+    assert expansion_plan(settings, "always", False) == "on"  # the old behaviour
+    assert expansion_plan(settings, "off", True) == "off"  # the flag wins
+    disabled = RagSettings(expand_mode="procedural", expand_siblings=False)
+    assert expansion_plan(disabled, None, True) == "off"
 
 
 def test_query_normalisation_appends_deduplicated_policy_terms_on_word_boundaries() -> None:

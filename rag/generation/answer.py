@@ -4,8 +4,11 @@ The model must cite context labels ([C1], [C2], ...) and quote a short verbatim 
 claim. Afterwards both are checked against the context that was really sent: unknown labels are
 dropped; a claim left with no valid citation is flagged `unsupported`; a claim whose quote is not
 found (after normalising case, spacing and punctuation) in any cited chunk has
-`quote_verified=False`. For table-row chunks, which are rendered as `[header | value]` cells, a
-quote cannot be a substring, so it is checked word by word instead (see `_table_quote_found`).
+`quote_verified=False`, unless it is found verbatim in other context chunks: then the citation is
+repaired deterministically (`citation_corrected`) to those chunks. A claim with no valid label at
+all is never repaired: it stays `unsupported`. For table-row chunks, which are rendered as
+`[header | value]` cells, a quote cannot be a substring, so it is checked word by word instead
+(see `_table_quote_found`).
 Flagged claims are kept, so nothing silently looks sourced when it is not. The model writes no
 free-text summary: nothing in the answer is unchecked prose.
 """
@@ -21,16 +24,28 @@ from typing import Any
 from rag.chunking.models import Chunk
 from rag.generation.llm import Delta, LLMProvider, LLMResult, LLMUnavailable
 from rag.retrieval.search import Hit
+from rag.retrieval.siblings import step_number
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
-DEFAULT_PROMPT_VERSION = "answer_v4"
+DEFAULT_PROMPT_VERSION = "answer_v7"
 RETRY_NOTE = (
     "\n\nYour previous reply was not valid JSON. "
     "Return valid JSON only, matching the schema, and nothing else."
 )
 NO_CITATION = "no valid citation"
 QUOTE_NOT_FOUND = "quote not found in cited source"
+STEP_MISMATCH = "step number does not match the source heading"
+_CLAIM_STEP = re.compile(r"^\s*step\s*(\d+)", re.IGNORECASE)  # a claim that starts "Step 2: ..."
 _STRINGS = {"type": "array", "items": {"type": "string"}}
+VERDICTS = ("yes", "partly", "no")
+_SUFFICIENCY = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": list(VERDICTS)},
+        "reason": {"type": "string"},
+    },
+    "required": ["verdict", "reason"],
+}
 ANSWER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -50,6 +65,14 @@ ANSWER_SCHEMA: dict[str, Any] = {
         "missing_info": _STRINGS,
     },
     "required": ["claims", "not_covered", "missing_info"],
+}
+# For prompts that ask for a verdict (answer_v7 on): `sufficiency` is the FIRST property, so the
+# model decides whether the sources answer the question before it writes any claim. The parser
+# still accepts replies without it (answer_v1 to v6 use ANSWER_SCHEMA).
+SUFFICIENCY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"sufficiency": _SUFFICIENCY, **ANSWER_SCHEMA["properties"]},
+    "required": ["sufficiency", *ANSWER_SCHEMA["required"]],
 }
 _LABEL = re.compile(r"\W*(C\d+)\W*", re.IGNORECASE)  # "C1", "[C1]", "c1" all mean label C1
 _NOT_ALNUM = re.compile(r"[\W_]+")
@@ -91,6 +114,25 @@ class Claim:
     quote: str = ""  # verbatim excerpt the model says supports the claim
     unsupported: bool = False  # no valid citation survived the check
     quote_verified: bool = False  # the quote was found in a cited chunk
+    step_mismatch: bool = False  # claim says "Step N" but the cited heading has another number
+    citation_corrected: bool = False  # the quote was not in the cited chunk(s) but in these ones
+    corrected_from: list[Citation] = field(default_factory=list)  # the chunks first cited
+
+    @property
+    def warning(self) -> str | None:
+        """A separate caution that does NOT count against `claims_supported`."""
+        return STEP_MISMATCH if self.step_mismatch else None
+
+    def correction_note(self, numbers: dict[str, int]) -> str | None:
+        """A neutral note (not a warning) when the citation was repaired, else None."""
+        if not self.citation_corrected:
+            return None
+        found = ", ".join(f"[{numbers[c.chunk_id]}]" for c in self.citations)
+        note = f"citation corrected: quote found in {found}"
+        if self.corrected_from:
+            was = ", ".join(f"[{numbers[c.chunk_id]}]" for c in self.corrected_from)
+            note += f" instead of {was}"
+        return note
 
     @property
     def problem(self) -> str | None:
@@ -112,6 +154,11 @@ class Answer:
     latency_s: float = 0.0
     cached: bool = False  # every LLM call behind this answer was a cache hit
     error: str | None = None  # set when no valid answer could be produced
+    # The model's own verdict on whether the sources answer the question ('yes', 'partly' or
+    # 'no'); None for prompts that do not ask for one (answer_v1 to v6).
+    sufficiency: str | None = None
+    sufficiency_reason: str = ""
+    suppressed_claims: int = 0  # claims the model wrote despite saying 'no': dropped, counted
 
     @property
     def failed(self) -> bool:
@@ -127,9 +174,17 @@ class Answer:
         return sum(claim.problem is None for claim in self.claims)
 
     @property
+    def citations_corrected(self) -> int:
+        """Claims whose citation was moved to the chunk that really contains the quote."""
+        return sum(claim.citation_corrected for claim in self.claims)
+
+    @property
     def citations_valid_rate(self) -> float:
         """Share of the labels the model cited that really exist in the context."""
-        valid = sum(len(claim.citations) for claim in self.claims)
+        valid = sum(
+            len(claim.corrected_from if claim.citation_corrected else claim.citations)
+            for claim in self.claims
+        )
         if not self.citations_emitted:
             return 0.0 if self.claims else 1.0
         return valid / self.citations_emitted
@@ -138,7 +193,7 @@ class Answer:
         """chunk_id -> display number [1], [2], ... in order of first use across the claims."""
         numbers: dict[str, int] = {}
         for claim in self.claims:
-            for citation in claim.citations:
+            for citation in (*claim.citations, *claim.corrected_from):
                 numbers.setdefault(citation.chunk_id, len(numbers) + 1)
         return numbers
 
@@ -146,6 +201,7 @@ class Answer:
         return {
             "claims_total": self.claims_total,
             "claims_supported": self.claims_supported,
+            "citations_corrected": self.citations_corrected,
             "citations_valid_rate": self.citations_valid_rate,
         }
 
@@ -246,6 +302,23 @@ def quote_found(quote: str, chunks: list[Chunk]) -> bool:
     return False
 
 
+def _step_mismatch(text: str, cited_chunks: list[Chunk]) -> bool:
+    """True when `text` starts "Step N" and no cited chunk's heading is "Step N"."""
+    match = _CLAIM_STEP.match(text)
+    if match is None or not cited_chunks:
+        return False  # not a step claim, or already flagged as unsupported
+    return int(match.group(1)) not in {step_number(chunk) for chunk in cited_chunks}
+
+
+def _labels_containing(quote: str, chunks: dict[str, Chunk], *, exclude: list[str]) -> list[str]:
+    """Labels of the context chunks (other than `exclude`) that support the quote, in order."""
+    return [
+        label
+        for label, chunk in chunks.items()
+        if label not in exclude and quote_found(quote, [chunk])
+    ]
+
+
 def _claims(raw_claims: list[Any], chunks: dict[str, Chunk]) -> tuple[list[Claim], int]:
     """(checked claims, number of distinct labels the model cited, valid or not)."""
     claims: list[Claim] = []
@@ -261,15 +334,27 @@ def _claims(raw_claims: list[Any], chunks: dict[str, Chunk]) -> tuple[list[Claim
                 cited_labels.append(label)
         emitted += len(cited_labels)
         labels = [label for label in cited_labels if label in chunks]
-        cited_chunks = [chunks[label] for label in labels]
         quote = str(raw.get("quote", "")).strip()
+        text = str(raw["text"]).strip()
+        verified = quote_found(quote, [chunks[label] for label in labels])
+        corrected_from: list[Citation] = []
+        corrected = False
+        if labels and not verified:  # cited the wrong chunk? look in all the others
+            elsewhere = _labels_containing(quote, chunks, exclude=labels)
+            if elsewhere:
+                corrected_from = [_citation(chunks[label]) for label in labels]
+                labels, verified, corrected = elsewhere, True, True
+        cited_chunks = [chunks[label] for label in labels]
         claims.append(
             Claim(
-                str(raw["text"]).strip(),
+                text,
                 [_citation(chunk) for chunk in cited_chunks],
                 quote=quote,
                 unsupported=not labels,
-                quote_verified=quote_found(quote, cited_chunks),
+                quote_verified=verified,
+                step_mismatch=_step_mismatch(text, cited_chunks),
+                citation_corrected=corrected,
+                corrected_from=corrected_from,
             )
         )
     return claims, emitted
@@ -293,20 +378,50 @@ def load_prompt(version: str = DEFAULT_PROMPT_VERSION) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def schema_for(system: str) -> dict[str, Any]:
+    """The reply schema that matches a system prompt: with `sufficiency` when the prompt asks."""
+    return SUFFICIENCY_SCHEMA if "sufficiency" in system else ANSWER_SCHEMA
+
+
+def _verdict(data: dict[str, Any]) -> tuple[str | None, str]:
+    """(verdict, reason) of an optional `sufficiency` object; (None, '') when absent or unusable."""
+    raw = data.get("sufficiency")
+    if not isinstance(raw, dict):
+        return None, ""
+    verdict = str(raw.get("verdict", "")).strip().lower()
+    return (verdict, str(raw.get("reason", "")).strip()) if verdict in VERDICTS else (None, "")
+
+
 def _answer_from_reply(
-    text: str, chunks: dict[str, Chunk], results: list[LLMResult]
+    text: str,
+    chunks: dict[str, Chunk],
+    results: list[LLMResult],
+    apply_sufficiency: bool = True,
 ) -> Answer | None:
-    """The checked `Answer` for one reply, or None when the reply is not usable JSON."""
+    """The checked `Answer` for one reply, or None when the reply is not usable JSON.
+
+    A verdict 'no' with `apply_sufficiency` means the sources do not answer the question, so any
+    claims and questions to the seller the model wrote anyway are dropped (the claims counted in
+    `suppressed_claims`). Without it the verdict is only recorded.
+    """
     try:
         data = _parse(text)
     except ValueError:  # includes json.JSONDecodeError
         return None
     claims, emitted = _claims(data["claims"], chunks)
+    verdict, reason = _verdict(data)
+    missing_info = _strings(data.get("missing_info"))
+    suppressed = 0
+    if verdict == "no" and apply_sufficiency:
+        suppressed, claims, missing_info = len(claims), [], []
     return Answer(
         claims=claims,
         not_covered=_strings(data.get("not_covered")),
-        missing_info=_strings(data.get("missing_info")),
+        missing_info=missing_info,
         citations_emitted=emitted,
+        sufficiency=verdict,
+        sufficiency_reason=reason,
+        suppressed_claims=suppressed,
         **_usage(results),
     )
 
@@ -316,7 +431,8 @@ def _stream_reply(
 ) -> Generator[tuple[str, Any], None, LLMResult]:
     """Yield ('delta', text) for each piece of one streamed reply; return the complete result."""
     result: LLMResult | None = None
-    for event in llm.stream(system, user, model=model, schema=ANSWER_SCHEMA, temperature=0.0):
+    schema = schema_for(system)
+    for event in llm.stream(system, user, model=model, schema=schema, temperature=0.0):
         if isinstance(event, Delta):
             yield ("delta", event.text)
         else:
@@ -349,11 +465,13 @@ def answer_case_stream(
     prompt_version: str = DEFAULT_PROMPT_VERSION,
     interpretations: Sequence[str] = (),
     ambiguous: bool = False,
+    apply_sufficiency: bool = True,
 ) -> Iterator[tuple[str, Any]]:
     """Answer `case_text` from the first `max_context_chunks` hits, with checked citations.
 
     `interpretations` are notes on how the seller's wording was read (synonym rules); they go to
-    the model as one extra line, with a short instruction when `ambiguous`.
+    the model as one extra line, with a short instruction when `ambiguous`. `apply_sufficiency`:
+    a model verdict 'no' drops the claims (see `_answer_from_reply`).
 
     Yields ('delta', text) while the model writes, then ('done', Answer). An unparseable reply is
     retried once (temperature 0, same prompt plus a short note; not streamed, announced by a
@@ -378,10 +496,10 @@ def answer_case_stream(
         else:
             yield ("retry", None)
             result = llm.complete(
-                system, prompt, model=model, schema=ANSWER_SCHEMA, temperature=0.0
+                system, prompt, model=model, schema=schema_for(system), temperature=0.0
             )
         results.append(result)
-        answer = _answer_from_reply(result.text, chunks, results)
+        answer = _answer_from_reply(result.text, chunks, results, apply_sufficiency)
         if answer is not None:
             yield ("done", answer)
             return
@@ -402,6 +520,7 @@ def answer_case(
     prompt_version: str = DEFAULT_PROMPT_VERSION,
     interpretations: Sequence[str] = (),
     ambiguous: bool = False,
+    apply_sufficiency: bool = True,
 ) -> Answer:
     """Answer `case_text` in one go: the last event of `answer_case_stream`."""
     answer = Answer(error="no answer was produced")
@@ -414,6 +533,7 @@ def answer_case(
         prompt_version=prompt_version,
         interpretations=interpretations,
         ambiguous=ambiguous,
+        apply_sufficiency=apply_sufficiency,
     ):
         if kind == "done":
             answer = payload

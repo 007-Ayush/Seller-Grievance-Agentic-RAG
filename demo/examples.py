@@ -12,6 +12,14 @@ FALLBACK_EXAMPLES = [
 ]
 
 
+# Generic (not corpus-derived) question the conservative gate catches (see docs/ask.md).
+OUT_OF_SCOPE_EXAMPLE = (
+    "I'm trying to figure out how to set up payroll for my small business. What are the best "
+    "practices for handling employee taxes and direct deposits?"
+)
+OUT_OF_SCOPE_LABEL = "Out of scope (should abstain): "
+
+
 def parse_seed_questions(markdown: str) -> list[str]:
     """The question column of every numbered row in the markdown table (`| 1 | question | ...`)."""
     questions = []
@@ -22,6 +30,18 @@ def parse_seed_questions(markdown: str) -> list[str]:
         if len(cells) >= 2 and cells[0].isdigit():
             questions.append(cells[1])
     return questions
+
+
+def example_choices(path: Path = SEED_PATH) -> list[str]:
+    """The dropdown entries: the seed questions plus one clearly out-of-scope showcase."""
+    return [*load_examples(path), OUT_OF_SCOPE_EXAMPLE]
+
+
+def example_label(question: str) -> str:
+    """What the dropdown shows for an entry (the showcase is labelled, the rest are truncated)."""
+    if question == OUT_OF_SCOPE_EXAMPLE:
+        return (OUT_OF_SCOPE_LABEL + question)[:90]
+    return question[:70] or "Choose an example..."
 
 
 def load_examples(path: Path = SEED_PATH) -> list[str]:

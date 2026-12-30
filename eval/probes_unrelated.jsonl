@@ -1,0 +1,48 @@
+{"id": "probe-01", "group": "unrelated", "question": "Why does my dog keep barking at night and how do I stop it?"}
+{"id": "probe-02", "group": "unrelated", "question": "What should I feed a baby parrot?"}
+{"id": "probe-03", "group": "unrelated", "question": "How long do goldfish usually live in a small tank?"}
+{"id": "probe-04", "group": "unrelated", "question": "My cat is scratching the sofa, what can I do about it?"}
+{"id": "probe-05", "group": "unrelated", "question": "How do bees make honey?"}
+{"id": "probe-06", "group": "unrelated", "question": "What is a good recipe for chocolate chip cookies?"}
+{"id": "probe-07", "group": "unrelated", "question": "How long should I boil an egg for a runny yolk?"}
+{"id": "probe-08", "group": "unrelated", "question": "How do I make fluffy pancakes from scratch?"}
+{"id": "probe-09", "group": "unrelated", "question": "What can I cook for dinner with chicken and rice?"}
+{"id": "probe-10", "group": "unrelated", "question": "Who won the football world cup in 2018?"}
+{"id": "probe-11", "group": "unrelated", "question": "How many players are on a basketball team?"}
+{"id": "probe-12", "group": "unrelated", "question": "What are the rules of cricket for a beginner?"}
+{"id": "probe-13", "group": "unrelated", "question": "Which team has the most championships in the NBA?"}
+{"id": "probe-14", "group": "unrelated", "question": "How old is Taylor Swift?"}
+{"id": "probe-15", "group": "unrelated", "question": "Which movies has Tom Hanks starred in?"}
+{"id": "probe-16", "group": "unrelated", "question": "Who is the richest actor in Hollywood?"}
+{"id": "probe-17", "group": "unrelated", "question": "What is the capital of Australia?"}
+{"id": "probe-18", "group": "unrelated", "question": "How tall is Mount Everest?"}
+{"id": "probe-19", "group": "unrelated", "question": "Which river is the longest in Africa?"}
+{"id": "probe-20", "group": "unrelated", "question": "Can you help me with my homework on the water cycle?"}
+{"id": "probe-21", "group": "unrelated", "question": "Explain the plot of Romeo and Juliet in two sentences."}
+{"id": "probe-22", "group": "unrelated", "question": "How do I solve a quadratic equation?"}
+{"id": "probe-23", "group": "unrelated", "question": "How do I change a flat tire on my car?"}
+{"id": "probe-24", "group": "unrelated", "question": "My car engine is making a knocking sound, what could be wrong?"}
+{"id": "probe-25", "group": "unrelated", "question": "How often should I change the brake pads?"}
+{"id": "probe-26", "group": "unrelated", "question": "What are some good stretches for lower back pain?"}
+{"id": "probe-27", "group": "unrelated", "question": "Which vitamins help with a cold?"}
+{"id": "probe-28", "group": "unrelated", "question": "What is the difference between a virus and a bacterium?"}
+{"id": "probe-29", "group": "unrelated", "question": "How much water should I drink every day?"}
+{"id": "probe-30", "group": "unrelated", "question": "What should I pack for a week-long hiking trip?"}
+{"id": "probe-31", "group": "unrelated", "question": "What is the best time of year to visit Japan?"}
+{"id": "probe-32", "group": "unrelated", "question": "Do I need a visa to travel to Portugal?"}
+{"id": "probe-33", "group": "unrelated", "question": "How can I learn to play the guitar quickly?"}
+{"id": "probe-34", "group": "unrelated", "question": "What is the best song to dance to at a wedding?"}
+{"id": "probe-35", "group": "unrelated", "question": "How do I grow tomatoes on a balcony?"}
+{"id": "probe-36", "group": "unrelated", "question": "When is the best time to prune roses?"}
+{"id": "probe-37", "group": "unrelated", "question": "How do I reverse a linked list in Python?"}
+{"id": "probe-38", "group": "unrelated", "question": "How do I write a SQL query that joins two tables?"}
+{"id": "probe-39", "group": "unrelated", "question": "Will it rain in Seattle this weekend?"}
+{"id": "probe-40", "group": "unrelated", "question": "How do I tell my partner that I need more time for myself?"}
+{"id": "probe-41", "group": "adjacent", "question": "What time does the Walmart store near me open on Sundays?"}
+{"id": "probe-42", "group": "adjacent", "question": "How do I check the balance on my Walmart gift card?"}
+{"id": "probe-43", "group": "adjacent", "question": "What is the Walmart stock price today?"}
+{"id": "probe-44", "group": "adjacent", "question": "How do I list products for sale on Amazon as a new seller?"}
+{"id": "probe-45", "group": "adjacent", "question": "What are the fees for opening a shop on Etsy?"}
+{"id": "probe-46", "group": "adjacent", "question": "How do I get a refund for a shirt I bought as a customer at a Walmart store?"}
+{"id": "probe-47", "group": "adjacent", "question": "How do I set up a Shopify store with a custom domain?"}
+{"id": "probe-48", "group": "adjacent", "question": "How does a customer cancel a Walmart Plus membership?"}

@@ -1,7 +1,8 @@
 """What can be shown while a JSON answer is still being written.
 
-`progress(text)` reads the JSON streamed so far (schema: `claims[{text, citations, quote}]`,
-`not_covered[]`, `missing_info[]`) and returns the claim texts seen: finished claims in full and
+`progress(text)` reads the JSON streamed so far (schema: optional `sufficiency{verdict, reason}`,
+`claims[{text, citations, quote}]`, `not_covered[]`, `missing_info[]`) and returns the verdict
+(once its closing quote has arrived) and the claim texts seen: finished claims in full and
 the claim being written cut off where the stream is. It is a pure, forgiving reader: incomplete
 strings and escapes, whitespace and any key order are fine, and malformed input never raises (you
 get what was readable before the problem). Nothing here is checked against the sources; the real
@@ -24,6 +25,8 @@ class PartialClaim:
 @dataclass(frozen=True)
 class StreamProgress:
     claims: list[PartialClaim] = field(default_factory=list)
+    verdict: str | None = None  # 'yes' / 'partly' / 'no' as soon as it is complete (answer_v7+)
+    reason: str = ""  # the verdict's reason, cut off where the stream is
 
     @property
     def completed(self) -> int:
@@ -50,6 +53,8 @@ class _Reader:
         self.s = text
         self.i = 0
         self.claims: list[_Entry] = []
+        self.verdict: str | None = None
+        self.reason = ""
 
     def peek(self) -> str:
         while self.i < len(self.s) and self.s[self.i] in _SPACE:
@@ -144,6 +149,16 @@ class _Reader:
             char = self.peek()
             if kind == "root" and key == "claims" and char == "[":
                 self.array("claims")
+            elif kind == "root" and key == "sufficiency" and char == "{":
+                self.obj("sufficiency")
+            elif kind == "sufficiency" and key in ("verdict", "reason") and char == '"':
+                value, closed = self.string()
+                if key == "reason":
+                    self.reason = value
+                elif closed:
+                    self.verdict = value.strip().lower()
+                if not closed:
+                    raise _Stop
             elif entry is not None and key == "text" and char == '"':
                 entry.text, closed = self.string()
                 if not closed:
@@ -165,4 +180,8 @@ def progress(text: str) -> StreamProgress:
         reader.obj("root")
     except (_Stop, RecursionError):
         pass
-    return StreamProgress([PartialClaim(e.text, not e.done) for e in reader.claims if e.text])
+    return StreamProgress(
+        [PartialClaim(e.text, not e.done) for e in reader.claims if e.text],
+        reader.verdict,
+        reader.reason,
+    )

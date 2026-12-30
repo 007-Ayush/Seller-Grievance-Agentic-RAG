@@ -10,7 +10,7 @@ import rag.pipeline as pipeline
 from rag.chunking.fixed import chunk_fixed
 from rag.chunking.models import Chunk, DocMeta
 from rag.generation import FakeLLM
-from rag.generation.answer import QUOTE_NOT_FOUND, RETRY_NOTE, answer_case
+from rag.generation.answer import QUOTE_NOT_FOUND, RETRY_NOTE, STEP_MISMATCH, answer_case
 from rag.pipeline import AskError, AskResources, run_ask
 from rag.retrieval.search import Hit
 from tests.chunking.builders import make_doc, para, sentences
@@ -82,17 +82,25 @@ def test_invalid_citations_are_dropped_and_uncited_claims_are_flagged() -> None:
 def test_quotes_are_verified_after_normalisation_against_any_cited_chunk() -> None:
     claims = [
         {"text": "a", "citations": ["C1", "C9"], "quote": "\u201cRULE   text 1\u201d,"},
-        {"text": "b", "citations": ["C1"], "quote": "Rule text 2."},  # only in C2
+        {"text": "b", "citations": ["C1"], "quote": "Rule text 2."},  # only in C2: repaired
         {"text": "c", "citations": ["C1", "C2"], "quote": "rule text 2"},
         {"text": "d", "citations": ["C1"], "quote": ""},
+        {"text": "e", "citations": ["C1"], "quote": "Found nowhere."},
     ]
     answer = answer_case("case", HITS, FakeLLM([reply(claims)]))
-    a, b, c, d = answer.claims
-    assert a.quote_verified and a.problem is None
-    assert not b.quote_verified and b.problem == QUOTE_NOT_FOUND
-    assert c.quote_verified and not d.quote_verified
-    assert (answer.claims_total, answer.claims_supported) == (4, 2)
-    assert answer.citations_valid_rate == pytest.approx(5 / 6)
+    a, b, c, d, e = answer.claims
+    assert a.quote_verified and a.problem is None and not a.citation_corrected
+    assert b.quote_verified and b.citation_corrected and b.problem is None and not b.unsupported
+    assert [x.chunk_id for x in b.citations] == ["c2"]  # moved from C1 to the chunk with the quote
+    assert [x.chunk_id for x in b.corrected_from] == ["c1"]
+    assert b.correction_note(answer.source_numbers()) == (
+        "citation corrected: quote found in [2] instead of [1]"
+    )
+    assert c.quote_verified and not c.citation_corrected
+    assert not d.quote_verified and not d.citation_corrected  # no quote: nothing to repair with
+    assert e.problem == QUOTE_NOT_FOUND and e.citations[0].chunk_id == "c1"  # still flagged
+    assert (answer.claims_total, answer.claims_supported, answer.citations_corrected) == (5, 3, 1)
+    assert answer.citations_valid_rate == pytest.approx(6 / 7)
 
 
 def test_table_row_quotes_are_checked_per_cell_and_numbers_must_match() -> None:
@@ -116,6 +124,24 @@ def test_table_row_quotes_are_checked_per_cell_and_numbers_must_match() -> None:
     answer = answer_case("case", hits, FakeLLM([reply(claims)]))
     assert [claim.quote_verified for claim in answer.claims] == [True, False]
     assert answer.claims[1].problem == QUOTE_NOT_FOUND
+
+
+def test_a_step_claim_must_match_the_number_in_its_cited_heading() -> None:
+    step2 = make_hit(1, "Guide", "Step 2 - Plan")
+    chunk = replace(step2.chunk, section_path=["Appeals", "Step 2 - Plan"])
+    hits = [replace(step2, chunk=chunk)]
+    quote = "Rule text 1"
+    claims = [
+        {"text": "Step 2: Plan.", "citations": ["C1"], "quote": quote},
+        {"text": "Step 2 (additional detail): X.", "citations": ["C1"], "quote": quote},
+        {"text": "Step 3: Renumbered.", "citations": ["C1"], "quote": quote},
+        {"text": "Not a step.", "citations": ["C1"], "quote": quote},
+    ]
+    answer = answer_case("case", hits, FakeLLM([reply(claims)]))
+    assert [c.step_mismatch for c in answer.claims] == [False, False, True, False]
+    assert answer.claims[2].warning == STEP_MISMATCH and answer.claims[2].problem is None
+    assert answer.claims_supported == 4  # a warning is not an unsupported claim
+    assert "   ! " + STEP_MISMATCH in ask.format_answer(answer, "hybrid")
 
 
 def test_invalid_json_is_retried_once_then_reported() -> None:
@@ -164,7 +190,7 @@ def test_ask_prints_cited_answer_and_skips_the_llm_without_hits(
     )
     monkeypatch.setattr(pipeline, "get_embedding_provider", lambda settings: Closable())
     monkeypatch.setattr(pipeline, "load_index", lambda settings, expected_model=None: Closable())
-    monkeypatch.setattr(pipeline, "search", lambda *args, **kwargs: found)
+    monkeypatch.setattr(pipeline, "search_with_signals", lambda *args, **kwargs: (found, None))
     monkeypatch.setattr(pipeline, "get_llm", lambda settings: llm)
 
     assert ask.main(["my case", "--mode", "basic"]) == 0
@@ -194,7 +220,9 @@ def test_run_ask_returns_the_full_result_and_leaves_shared_resources_open(
     claim = {"text": "Sourced.", "citations": ["C1"], "quote": "Rule text 1"}
     llm = FakeLLM([reply([claim])])
     index = Index()
-    monkeypatch.setattr(pipeline, "search", lambda *args, **kwargs: list(HITS))
+    monkeypatch.setattr(
+        pipeline, "search_with_signals", lambda *args, **kwargs: (list(HITS), None)
+    )
     # provider is None: `close()` on it would raise, so this also proves the caller's resources
     # are not closed by run_ask. Only the Qdrant client is released (once, after retrieval).
     resources = AskResources(provider=None, index=index, llm=llm)

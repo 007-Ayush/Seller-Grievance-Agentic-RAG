@@ -9,9 +9,15 @@ from rag.generation.llm import LLMProvider, LLMResult, LLMUnavailable
 from rag.generation.ollama import OllamaProvider
 from rag.settings import RagSettings
 
+# LLM_CACHE_MODE -> (serve from the cache, store fresh replies)
+CACHE_MODES = {"readwrite": (True, True), "writeonly": (False, True), "off": (False, False)}
+
 
 def get_llm(settings: RagSettings) -> CachedLLM:
-    """The configured provider behind the reply cache (the server is only contacted on a miss)."""
+    """The configured provider behind the reply cache (the server is only contacted on a miss).
+
+    `settings.llm_cache_mode`: readwrite (default), writeonly (always live, still stores) or off.
+    """
     if settings.llm_provider != "ollama":
         raise NotImplementedError(
             f"LLM provider {settings.llm_provider!r} is not implemented yet; "
@@ -24,11 +30,14 @@ def get_llm(settings: RagSettings) -> CachedLLM:
         max_tokens=settings.llm_max_tokens,
         timeout_s=settings.llm_timeout_s,
     )
+    read, write = CACHE_MODES[settings.llm_cache_mode]
     return CachedLLM(
         provider,
         settings.llm_cache_path,
         default_model=settings.llm_model_main,
         options={"num_ctx": settings.llm_num_ctx, "num_predict": settings.llm_max_tokens},
+        read=read,
+        write=write,
     )
 
 

@@ -35,3 +35,9 @@ data/cache/
 eval/results/*
 !eval/results/.gitkeep
 !eval/results/REPORT.md
+
+tp.md
+
+# Eval cases derived from the real documents: local only, never committed.
+eval/golden_local.jsonl
+eval/drafts.jsonl

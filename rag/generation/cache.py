@@ -4,6 +4,9 @@ Key = sha256 of (model, system, user, schema, generation options). A call with t
 zero is meant to vary, so it is never cached (and never served from the cache). Errors are not
 cached either, and neither is a stream that did not finish. `complete` and `stream` share keys, so
 a reply stored by one is a hit for the other. Standard library only.
+
+`read=False` never serves from the cache (every call is live, `cached` is always False) but, with
+`write=True`, still stores the fresh reply for later runs; `write=False` too means no cache at all.
 """
 
 import hashlib
@@ -38,10 +41,14 @@ class CachedLLM:
         *,
         default_model: str,
         options: dict[str, Any],
+        read: bool = True,
+        write: bool = True,
     ) -> None:
         self._provider = provider
         self._default_model = default_model
         self._options = options
+        self._read = read
+        self._write = write
         path.parent.mkdir(parents=True, exist_ok=True)
         # The demo UI runs each script pass in a new thread; calls are serialised by the caller.
         self._db = sqlite3.connect(path, check_same_thread=False)
@@ -92,13 +99,14 @@ class CachedLLM:
             )
         started = time.perf_counter()
         key = self._key(system, user, model, schema, temperature, seed)
-        row = self._lookup(key)
+        row = self._lookup(key) if self._read else None
         if row is not None:
             return LLMResult(*row, latency_s=time.perf_counter() - started, cached=True)
         result = self._provider.complete(
             system, user, model=model, schema=schema, temperature=temperature, seed=seed
         )
-        self._store(key, result)
+        if self._write:
+            self._store(key, result)
         return result
 
     def stream(
@@ -121,7 +129,7 @@ class CachedLLM:
             return
         started = time.perf_counter()
         key = self._key(system, user, model, schema, temperature, seed)
-        row = self._lookup(key)
+        row = self._lookup(key) if self._read else None
         if row is not None:
             text = row[0]
             for start in range(0, len(text), REPLAY_CHUNK_CHARS):
@@ -131,7 +139,7 @@ class CachedLLM:
         for event in self._provider.stream(
             system, user, model=model, schema=schema, temperature=temperature, seed=seed
         ):
-            if isinstance(event, Done):
+            if isinstance(event, Done) and self._write:
                 self._store(key, event.result)
             yield event
 

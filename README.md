@@ -97,6 +97,18 @@ uv run python -m rag.ask "my account was suspended for late shipments" --mode hy
 uv run python -m rag.ask "my account was suspended for late shipments" --mode basic
 ```
 
+## Evaluation
+
+A golden set and an A (basic) vs B (hybrid) comparison on retrieval and answer quality. Details in
+[`docs/evaluation.md`](docs/evaluation.md).
+
+```sh
+uv run python -m eval.run --retrieval-only        # no LLM, fast; dev split only
+uv run python -m eval.run --verbose               # both modes, with answers (needs Ollama)
+uv run python -m eval.generate_cases --n 30       # optional: draft more cases locally
+uv run python -m eval.review                      # accept or edit the drafts by hand (--accept-all skips the questions)
+```
+
 ## Demo UI
 
 A Streamlit page over the same pipeline: pick a mode, ask, read the cited claims and the retrieved

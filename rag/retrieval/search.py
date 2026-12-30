@@ -5,11 +5,12 @@ real and synthetic documents are never mixed unless the caller asks for `all`.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from rag.chunking.models import Chunk
 from rag.embedding.base import EmbeddingProvider
+from rag.floor import BelowFloor
 from rag.retrieval.hit import Hit
 from rag.retrieval.index import (
     COLLECTION,
@@ -19,11 +20,19 @@ from rag.retrieval.index import (
     qdrant_modules,
     tokenize,
 )
+from rag.retrieval.rerank import (
+    UNAVAILABLE_NOTE,
+    Reranker,
+    RerankerUnavailable,
+    rerank_candidates,
+)
 from rag.retrieval.siblings import expand_siblings
+from rag.retrieval.signals import RetrievalSignals, compute_signals
 from rag.settings import RagSettings
 
 Mode = Literal["dense", "bm25", "hybrid", "basic"]
 SCOPES = ("real", "synthetic", "all")
+EXPAND_MODES = ("procedural", "always", "off")
 
 
 @dataclass(frozen=True)
@@ -101,24 +110,119 @@ def rrf_fuse(rankings: Sequence[Sequence[Hit]], k: int = 60) -> list[Hit]:
     return [Hit(chunks[cid], scores[cid], rank, "hybrid") for rank, cid in enumerate(ordered, 1)]
 
 
-def finalise(hits: Sequence[Hit], top_k: int) -> list[Hit]:
-    """Apply chunk weights, keep only the best hit per dedup_group, return the top `top_k`."""
+def weigh(hits: Sequence[Hit]) -> list[Hit]:
+    """Apply chunk weights: best first, ranks 1..n, `score` = the weighted score."""
     weighted = sorted(
         ((h.score * h.chunk.weight, h) for h in hits),
         key=lambda pair: (-pair[0], pair[1].chunk.chunk_id),
     )
+    return [replace(hit, score=score, rank=rank) for rank, (score, hit) in enumerate(weighted, 1)]
+
+
+def collapse(hits: Sequence[Hit], top_k: int) -> list[Hit]:
+    """Keep only the first (best) hit per dedup_group, return the first `top_k`, ranks 1..n."""
     seen_groups: set[str] = set()
     final: list[Hit] = []
-    for score, hit in weighted:
+    for hit in hits:
         group = hit.chunk.dedup_group
         if group is not None:
             if group in seen_groups:
                 continue
             seen_groups.add(group)
-        final.append(Hit(hit.chunk, score, len(final) + 1, hit.source))
+        final.append(replace(hit, rank=len(final) + 1))
         if len(final) == top_k:
             break
     return final
+
+
+def finalise(hits: Sequence[Hit], top_k: int) -> list[Hit]:
+    """Apply chunk weights, keep only the best hit per dedup_group, return the top `top_k`."""
+    return collapse(weigh(hits), top_k)
+
+
+def expansion_plan(settings: RagSettings, override: str | None, procedural: bool) -> str:
+    """'on', 'skipped' (a not-how-to question in 'procedural' mode) or 'off' for hybrid search.
+
+    `override` (a CLI flag or the UI choice) wins over the settings; without one, EXPAND_SIBLINGS
+    =false means off and otherwise EXPAND_MODE decides.
+    """
+    mode = override or (settings.expand_mode if settings.expand_siblings else "off")
+    if mode not in EXPAND_MODES:
+        raise ValueError(f"expand must be one of {', '.join(EXPAND_MODES)}, got {mode!r}")
+    if mode == "off":
+        return "off"
+    return "on" if mode == "always" or procedural else "skipped"
+
+
+def hybrid_search_with_signals(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    flt: SearchFilter,
+    settings: RagSettings,
+    top_k: int = 5,
+    expand: str | None = None,
+    procedural: bool = False,
+    question: str | None = None,
+    reranker: Reranker | None = None,
+    notes: list[str] | None = None,
+    floor: float | None = None,
+) -> tuple[list[Hit], RetrievalSignals]:
+    """Dense + BM25 candidates fused with RRF, weighted, (reranked,) de-duplicated, step-expanded.
+
+    With a `reranker`, the best `settings.rerank_candidates` weighted candidates are scored by the
+    cross-encoder (on `question`, the seller's own wording) and ordered by that score (ties keep
+    the RRF order); the duplicate collapse and top_k cut come after, so the ranks are consistent.
+    If the reranker is unavailable the RRF order is used and `notes` gets one warning.
+
+    Step expansion (see `expansion_plan`; `expand` is 'procedural', 'always' or 'off', default from
+    the settings) groups each retrieved numbered procedure into one block (intro, then Step 1, 2,
+    3...), adding the steps that were not retrieved, so the result can be longer than `top_k`.
+    `procedural` says the question is a how-to: it enables expansion in 'procedural' mode and
+    moves the best block to the front.
+
+    Also returns the confidence signals of the raw candidate lists (see `rag.retrieval.signals`).
+    `idf_coverage` always looks at the RRF-ordered top hits, so the non-rerank gate rule means the
+    same thing with the reranker on and off.
+
+    With a `floor`, a best dense similarity below it raises `BelowFloor` right after the dense
+    search: nothing is ranked, reranked or expanded (see `rag.floor`).
+    """
+    dense = dense_search(index, provider, query, flt, settings.dense_top_n)
+    if floor is not None and dense and dense[0].score < floor:
+        raise BelowFloor(dense[0].score, floor)
+    sparse = bm25_search(index, query, flt, settings.bm25_top_n)
+    fused = rrf_fuse([dense, sparse], settings.rrf_k)
+    ranked = finalise(fused, top_k)
+    hits, rerank_scores = ranked, None
+    if reranker is not None:
+        try:
+            candidates = weigh(fused)[: max(settings.rerank_candidates, top_k)]
+            reordered, rerank_scores = rerank_candidates(question or query, candidates, reranker)
+            hits = collapse(reordered, top_k)
+        except RerankerUnavailable:
+            hits, rerank_scores = ranked, None
+            if notes is not None and UNAVAILABLE_NOTE not in notes:
+                notes.append(UNAVAILABLE_NOTE)
+    signals = compute_signals(
+        index,
+        question=question or query,
+        search_query=query,
+        dense=dense,
+        sparse=sparse,
+        ranked=ranked,
+        rerank_scores=rerank_scores,
+    )
+    if expansion_plan(settings, expand, procedural) == "on":
+        hits = expand_siblings(
+            hits,
+            index.siblings,
+            top_n=settings.expand_top_n,
+            max_added=settings.expand_max,
+            max_tokens=settings.expand_max_tokens,
+            procedure_first=procedural,
+        )
+    return hits, signals
 
 
 def hybrid_search(
@@ -128,29 +232,13 @@ def hybrid_search(
     flt: SearchFilter,
     settings: RagSettings,
     top_k: int = 5,
-    expand: bool | None = None,
-    procedure_first: bool = False,
+    expand: str | None = None,
+    procedural: bool = False,
 ) -> list[Hit]:
-    """Dense + BM25 candidates fused with RRF, weighted, de-duplicated, then step-expanded.
-
-    `expand` (default: `settings.expand_siblings`) groups each retrieved numbered procedure into one
-    block (intro, then Step 1, 2, 3...), adding the steps that were not retrieved, so the result
-    can be longer than `top_k`. `procedure_first` moves the best block to the front. Turning
-    `expand` off turns both off.
-    """
-    dense = dense_search(index, provider, query, flt, settings.dense_top_n)
-    sparse = bm25_search(index, query, flt, settings.bm25_top_n)
-    hits = finalise(rrf_fuse([dense, sparse], settings.rrf_k), top_k)
-    if settings.expand_siblings if expand is None else expand:
-        hits = expand_siblings(
-            hits,
-            index.siblings,
-            top_n=settings.expand_top_n,
-            max_added=settings.expand_max,
-            max_tokens=settings.expand_max_tokens,
-            procedure_first=procedure_first,
-        )
-    return hits
+    """The hits of `hybrid_search_with_signals`."""
+    return hybrid_search_with_signals(
+        index, provider, query, flt, settings, top_k, expand, procedural
+    )[0]
 
 
 def basic_search(
@@ -159,13 +247,66 @@ def basic_search(
     query: str,
     flt: SearchFilter,
     top_k: int = 5,
+    floor: float | None = None,
 ) -> list[Hit]:
-    """Version A: dense top-k over the fixed-size chunks (no BM25, no weights, no dedup)."""
+    """Version A: dense top-k over the fixed-size chunks (no BM25, no weights, no dedup).
+
+    A best similarity below `floor` raises `BelowFloor` (see `rag.floor`).
+    """
     if not index.info.fixed_collection:
         raise IndexNotBuilt(
             "no fixed-size chunk collection yet: run `uv run python -m rag.ingest`"
         )
-    return dense_search(index, provider, query, flt, top_k, collection=COLLECTION_FIXED)
+    hits = dense_search(index, provider, query, flt, top_k, collection=COLLECTION_FIXED)
+    if floor is not None and hits and hits[0].score < floor:
+        raise BelowFloor(hits[0].score, floor)
+    return hits
+
+
+def search_with_signals(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    settings: RagSettings,
+    *,
+    mode: Mode = "hybrid",
+    flt: SearchFilter | None = None,
+    top_k: int = 5,
+    expand: str | None = None,
+    procedural: bool = False,
+    question: str | None = None,
+    reranker: Reranker | None = None,
+    notes: list[str] | None = None,
+    floor: float | None = None,
+) -> tuple[list[Hit], RetrievalSignals | None]:
+    """Run one retrieval mode; weights and dedup_group collapsing apply to every mode.
+
+    `expand`, `procedural`, `reranker` and `notes` only matter for hybrid (see
+    `hybrid_search_with_signals`); basic is the unchanged baseline. Signals exist for hybrid only.
+    `floor` (hybrid and basic) raises `BelowFloor` for a question unrelated to every document.
+    """
+    flt = flt or SearchFilter()
+    if mode == "hybrid":
+        return hybrid_search_with_signals(
+            index,
+            provider,
+            query,
+            flt,
+            settings,
+            top_k,
+            expand,
+            procedural,
+            question,
+            reranker,
+            notes,
+            floor,
+        )
+    if mode == "basic":
+        return basic_search(index, provider, query, flt, top_k, floor), None
+    if mode == "dense":
+        dense = dense_search(index, provider, query, flt, settings.dense_top_n)
+        return finalise(dense, top_k), None
+    return finalise(bm25_search(index, query, flt, settings.bm25_top_n), top_k), None
 
 
 def search(
@@ -177,21 +318,18 @@ def search(
     mode: Mode = "hybrid",
     flt: SearchFilter | None = None,
     top_k: int = 5,
-    expand: bool | None = None,
-    procedure_first: bool = False,
+    expand: str | None = None,
+    procedural: bool = False,
 ) -> list[Hit]:
-    """Run one retrieval mode; weights and dedup_group collapsing apply to every mode.
-
-    `expand` and `procedure_first` only matter for hybrid (see `hybrid_search`); basic is the
-    unchanged baseline.
-    """
-    flt = flt or SearchFilter()
-    if mode == "basic":
-        return basic_search(index, provider, query, flt, top_k)
-    if mode == "hybrid":
-        return hybrid_search(
-            index, provider, query, flt, settings, top_k, expand, procedure_first
-        )
-    if mode == "dense":
-        return finalise(dense_search(index, provider, query, flt, settings.dense_top_n), top_k)
-    return finalise(bm25_search(index, query, flt, settings.bm25_top_n), top_k)
+    """The hits of `search_with_signals`."""
+    return search_with_signals(
+        index,
+        provider,
+        query,
+        settings,
+        mode=mode,
+        flt=flt,
+        top_k=top_k,
+        expand=expand,
+        procedural=procedural,
+    )[0]

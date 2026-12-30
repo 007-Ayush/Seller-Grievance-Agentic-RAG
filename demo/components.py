@@ -9,12 +9,19 @@ import html
 
 import streamlit as st
 
+from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE
+from rag.gate import NOT_COVERED_NOTE, closest_titles, describe_signals
 from rag.generation.answer import Answer, Claim
 from rag.generation.partial import StreamProgress
 from rag.pipeline import AskResult, result_payload
 from rag.retrieval.search import Hit
 
 MODE_LABELS = {"basic": "Basic RAG (Version A)", "hybrid": "Hybrid RAG (Version B)"}
+EXPAND_LABELS = {
+    "procedural": "Procedural questions only",
+    "always": "Always",
+    "off": "Off",
+}
 
 CSS = """
 <style>
@@ -57,7 +64,9 @@ def _where(hit: Hit) -> str:
     return " > ".join([hit.chunk.doc_title, *hit.chunk.section_path])
 
 
-def sources_html(hits: list[Hit], interpretations: list[str] | None = None) -> str:
+def sources_html(
+    hits: list[Hit], interpretations: list[str] | None = None, expansion_note: str | None = None
+) -> str:
     """The 'Sources found' list shown the moment retrieval finishes."""
     items = "".join(
         f"<li>{_html(_where(hit))}{' <i>(expanded step)</i>' if hit.expanded else ''}</li>"
@@ -66,23 +75,35 @@ def sources_html(hits: list[Hit], interpretations: list[str] | None = None) -> s
     read_as = ""
     if interpretations:
         read_as = f'<div class="sga-cite">Interpreted as: {_html("; ".join(interpretations))}</div>'
+    skipped = f'<div class="sga-cite">{_html(expansion_note)}</div>' if expansion_note else ""
     return (
-        f'{read_as}<div class="sga-box"><h4>Sources found ({len(hits)})</h4><ol>{items}</ol></div>'
+        f'{read_as}<div class="sga-box"><h4>Sources found ({len(hits)})</h4><ol>{items}</ol>'
+        f"{skipped}</div>"
     )
+
+
+def verdict_text(verdict: str | None, reason: str = "") -> str:
+    """'Do the sources answer it? partly: reason' (empty when the prompt gives no verdict)."""
+    if not verdict:
+        return ""
+    return f"Do the sources answer it? {verdict}" + (f": {reason}" if reason else "")
 
 
 def live_html(drafting: StreamProgress, note: str) -> str:
     """The answer as it is being written: claim texts only, the newest one with a blinking caret.
 
-    Citations and quotes are not shown yet: they are checked once the reply is complete.
+    Citations and quotes are not shown yet: they are checked once the reply is complete. The
+    model's verdict (answer_v7+) is shown the moment it has been written.
     """
+    verdict = verdict_text(drafting.verdict, drafting.reason)
+    verdict_line = f'<div class="sga-cite"><b>{_html(verdict)}</b></div>' if verdict else ""
     cards = "".join(
         '<div class="sga-card sga-live"><div class="sga-claim'
         f'{" sga-typing" if claim.in_progress else ""}">'
         f'<span class="sga-num">{position}</span>{_html(claim.text)}</div></div>'
         for position, claim in enumerate(drafting.claims, start=1)
     )
-    return f'<div class="sga-cite">{_html(note)}</div>{cards}'
+    return f'<div class="sga-cite">{_html(note)}</div>{verdict_line}{cards}'
 
 
 def claim_card(position: int, claim: Claim, numbers: dict[str, int]) -> str:
@@ -98,10 +119,14 @@ def claim_card(position: int, claim: Claim, numbers: dict[str, int]) -> str:
     quote = ""
     if claim.quote:
         quote = f'<div class="sga-quote">&ldquo;{_html(claim.quote)}&rdquo;</div>'
-    flag = ""
-    if claim.problem:
-        flag = f'<div class="sga-flag">&#9888; {_html(claim.problem)}</div>'
-    css = "sga-card sga-card-flagged" if claim.problem else "sga-card"
+    flag = "".join(
+        f'<div class="sga-flag">&#9888; {_html(text)}</div>'
+        for text in (claim.problem, claim.warning)
+        if text
+    )
+    css = "sga-card sga-card-flagged" if flag else "sga-card"
+    if note := claim.correction_note(numbers):  # neutral: the claim is verified
+        flag += f'<div class="sga-cite">{_html(note)}</div>'
     return (
         f'<div class="{css}"><div class="sga-claim"><span class="sga-num">{position}</span>'
         f"{_html(claim.text)} {badges}</div>{cites}{quote}{flag}</div>"
@@ -121,6 +146,8 @@ def chunk_html(number: int, hit: Hit, cited_as: int | None) -> str:
         tags = [f"C{number}", "expanded step", chunk.kind]
     else:
         tags = [f"C{number}", f"rank {hit.rank}", f"score {hit.score:.4f}", chunk.kind]
+        if hit.rerank_score is not None:
+            tags.insert(3, f"rerank {hit.rerank_score:.2f}")
     tags.append(f"updated {chunk.last_updated or 'n/a'}")
     if chunk.boilerplate:
         tags.append("boilerplate")
@@ -135,11 +162,16 @@ def chunk_html(number: int, hit: Hit, cited_as: int | None) -> str:
 
 def status_line(result: AskResult) -> str:
     usage, answer = result.usage, result.answer
+    if result.floor_blocked:
+        return f"**{MODE_LABELS[result.mode]}** · unrelated question: no sources, no model call"
+    if result.gated:
+        return f"**{MODE_LABELS[result.mode]}** · gated: no model call, retrieval only"
     cache = "cache hit" if usage.cached else "cache miss"
+    suffix = " · abstained: sources do not answer" if result.abstained_by_model else ""
     return (
         f"**{MODE_LABELS[result.mode]}** · model `{result.model}` · {usage.latency_s:.1f} s · "
         f"{usage.prompt_tokens} in / {usage.completion_tokens} out tokens · "
-        f"claims verified {answer.claims_supported}/{answer.claims_total} · {cache}"
+        f"claims verified {answer.claims_supported}/{answer.claims_total} · {cache}{suffix}"
     )
 
 
@@ -155,9 +187,63 @@ def _render_answer(answer: Answer, warnings: list[str]) -> None:
         st.markdown(claim_card(position, claim, numbers), unsafe_allow_html=True)
 
 
+def _render_floor_blocked(result: AskResult) -> None:
+    """The relevance floor fired: nothing was retrieved, so there are no sources to show."""
+    st.warning(f"**{FLOOR_TITLE}.** {FLOOR_NOTE} The model was not called.")
+    st.caption(f"Why: {result.floor_reason}. {FLOOR_HINT}")
+
+
+def _render_gated(result: AskResult) -> None:
+    """The confidence gate refused the question: why, the signal values, the closest documents."""
+    st.warning(
+        "**Abstained: weak evidence.** The retrieved sources barely match this question, so it "
+        "may be outside the available Walmart Marketplace documents. The model was not called.\n\n"
+        f"Why: {result.gate_reason} (signal value < threshold)."
+    )
+    st.markdown("#### Answer")
+    st.info(NOT_COVERED_NOTE)
+    if result.signals:
+        st.caption("Evidence: " + describe_signals(result.signals))
+    st.markdown("**Closest documents (low confidence)**")
+    for title in closest_titles(result.hits):
+        st.markdown(f"- {title}")
+    st.caption(
+        "What now: rephrase with specifics (the policy, program or what happened), or contact "
+        "Seller Support. The check is deliberately conservative: it only fires when the sources "
+        "clearly do not cover the question. Untick 'Abstain when evidence is weak' to ask anyway."
+    )
+
+
+def _render_model_abstained(result: AskResult) -> None:
+    """The model judged that the sources do not answer the question: reason, gaps, titles only."""
+    answer = result.answer
+    reason = f" {answer.sufficiency_reason}" if answer.sufficiency_reason else ""
+    st.warning(f"**Abstained: the sources do not answer this question.**{reason}")
+    st.markdown(_gap_box("Not covered", answer.not_covered), unsafe_allow_html=True)
+    with st.expander("Closest documents (titles only; they do not answer the question)"):
+        for title in closest_titles(result.hits):
+            st.markdown(f"- {title}")
+
+
 def render_result(result: AskResult, *, show_chunks: bool) -> None:
     answer = result.answer
     st.caption(status_line(result))
+    for warning in result.warnings:
+        if warning.startswith("rerank unavailable"):
+            st.warning(warning)
+    if result.floor_blocked:
+        _render_floor_blocked(result)
+        return
+    if result.gated:
+        _render_gated(result)
+        return
+    if result.expansion_note:
+        st.caption(result.expansion_note)
+    if result.abstained_by_model:
+        _render_model_abstained(result)
+        return
+    if answer.sufficiency:
+        st.caption(verdict_text(answer.sufficiency, answer.sufficiency_reason))
     if result.interpretations:
         st.info("Interpreted as: " + "; ".join(result.interpretations))
     st.markdown("#### Answer")

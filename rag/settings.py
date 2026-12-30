@@ -26,11 +26,19 @@ class RagSettings(BaseSettings):
     dense_top_n: int = 20
     bm25_top_n: int = 20
     # Hybrid-only retrieval helpers (both deterministic, no LLM call). Basic mode ignores them.
-    expand_siblings: bool = True  # add the other numbered steps of a retrieved step
+    expand_siblings: bool = True  # False = never expand (same as EXPAND_MODE=off)
+    # procedural: only for how-to questions (is_procedural); always: any retrieved numbered step
+    expand_mode: Literal["procedural", "always", "off"] = "procedural"
     expand_top_n: int = 8  # only the best N hits can pull their siblings in (8 = every hybrid hit)
     expand_max: int = 4  # at most this many chunks added in total
     expand_max_tokens: int = 700  # approx tokens of added chunks in total
     query_synonyms: bool = True  # append policy terms for the seller's wording (synonyms.toml)
+    # Cross-encoder reranker (hybrid only, see rag/retrieval/rerank.py): re-orders the top fused
+    # candidates and orders the hits (the scores are also recorded as signals, never gated on).
+    rerank_enabled: bool = True
+    rerank_model: str = "BAAI/bge-reranker-base"  # best on dev; about +0.5 s per query
+    rerank_candidates: int = 20  # top fused candidates scored by the reranker
+    rerank_batch: int = 16
 
     # Local LLM (Ollama). Two model slots: `main` writes answers, `fast` is for cheap steps
     # (classify, grade) in later steps. Both can be overridden by LLM_MODEL_MAIN / LLM_MODEL_FAST.
@@ -42,8 +50,35 @@ class RagSettings(BaseSettings):
     llm_max_tokens: int = 1400  # up to 8 claims with quotes (a numbered procedure) need room
     llm_timeout_s: int = 180
     llm_cache_dir: Path = Path("data/cache/llm")  # one sqlite file of temperature-0 replies
-    prompt_version: str = "answer_v4"  # file name (without .md) in rag/generation/prompts/
+    # readwrite: replay stored replies (default); writeonly: always call the model but still store;
+    # off: no cache at all (an honest speed test)
+    llm_cache_mode: Literal["readwrite", "writeonly", "off"] = "readwrite"
+    prompt_version: str = "answer_v7"  # file name (without .md) in rag/generation/prompts/
+    # Prompts from answer_v7 on (the default) make the model state first whether the sources
+    # answer the question
+    # (`sufficiency`: yes / partly / no). True: a 'no' is an abstention (claims and questions to
+    # the seller are dropped). False: the verdict is only displayed and the claims are kept.
+    sufficiency_abstain: bool = True
 
+    # Hard relevance floor (basic and hybrid, see rag/floor.py): when even the best dense cosine
+    # similarity of the query is below the floor, nothing is retrieved at all, no sources are
+    # shown and the LLM is not called ("unrelated question"). One floor per mode (the two
+    # chunkings have different similarity scales). Calibrated by `eval.calibrate_floor`: always
+    # below the lowest answerable dev/test case, so it never blocks a known-answerable question.
+    # It is independent of the confidence gate below (floor first, then gate).
+    retrieval_floor_enabled: bool = True
+    retrieval_floor_dense_hybrid: float = 0.62
+    retrieval_floor_dense_basic: float = 0.52
+
+    # Confidence gate (hybrid only, see rag/gate.py): abstain without the LLM when the retrieval
+    # evidence is clearly weak. Deliberately conservative: each threshold sits just below the
+    # lowest value any answerable golden case (dev + test) has, so it fires only on clearly
+    # unsupported questions. Revisit with `eval.calibrate_gate` when documents are added.
+    # The reranker scores are recorded as signals but are NOT part of the rule (AUC no better
+    # than dense/coverage).
+    gate_enabled: bool = True
+    gate_dense_min: float = 0.64  # abstain when the best dense cosine similarity is below this
+    gate_coverage_min: float = 0.14  # ...or the idf-weighted question-term coverage is below this
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @field_validator(
