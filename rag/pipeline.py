@@ -9,7 +9,7 @@ Every expected failure (no index, Ollama down, model missing, bad option) become
 with a message that is safe to show to the user as is.
 """
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Any
@@ -174,8 +174,12 @@ def retrieve(
     scope: str = REAL,
     expand: str | None = None,
     synonyms: bool | None = None,
+    doc_families: Collection[str] | None = None,
 ) -> Retrieval:
     """Retrieval alone, exactly as `run_ask_stream` does it (the eval harness reuses it).
+
+    `doc_families` (default None: no restriction) searches only the given document families;
+    it is what a routed agent run and the oracle experiment pass (see `SearchFilter`).
 
     The embedded Qdrant client is closed afterwards (reopened lazily by the next search).
     A question below the relevance floor of the mode (basic and hybrid, `rag.floor`) returns no
@@ -195,7 +199,7 @@ def retrieve(
             query.search_text,
             settings,
             mode=mode,
-            flt=SearchFilter(scope=scope),
+            flt=SearchFilter(scope=scope, doc_families=doc_families),
             top_k=top_k,
             expand=expand,
             procedural=procedural,

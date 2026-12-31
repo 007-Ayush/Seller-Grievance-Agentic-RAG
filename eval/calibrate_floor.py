@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
 
-from eval.golden import TUNING_SPLITS, load_golden
+from eval.golden import READ_ONLY_SKIP, TUNING_SPLITS, load_golden
 from eval.metrics import ANSWERABLE, percentile
 from eval.probes import Probe, load_probes
 from eval.run import SCOPE
@@ -183,7 +183,7 @@ def main() -> int:
     probes = load_probes()
     answerable = [
         (c.id, c.question)
-        for c in load_golden()
+        for c in load_golden(skip_splits=READ_ONLY_SKIP)
         if c.split in TUNING_SPLITS and c.expected_outcome in ANSWERABLE
     ]
     print(
@@ -195,9 +195,7 @@ def main() -> int:
     if resources is None:
         return 1
     try:
-        found = {
-            mode: measure(mode, probes, answerable, settings, resources) for mode in MODES
-        }
+        found = {mode: measure(mode, probes, answerable, settings, resources) for mode in MODES}
     finally:
         resources.close()
     chosen = {mode: report(mode, found[mode], base) for mode in MODES}

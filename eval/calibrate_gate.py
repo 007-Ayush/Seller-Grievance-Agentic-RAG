@@ -28,7 +28,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import median
 
-from eval.golden import DEV, HOLDOUT, SPLIT_ALL, TEST, TUNING_SPLITS, Case, load_golden
+from eval.golden import (
+    DEV,
+    HOLDOUT,
+    READ_ONLY_SKIP,
+    SPLIT_ALL,
+    TEST,
+    TUNING_SPLITS,
+    Case,
+    load_golden,
+)
 from eval.metrics import ABSTAIN_LIKE, ANSWERABLE
 from eval.run import SCOPE
 from rag.cli_common import add_rerank_flag, error_exit, settings_for
@@ -255,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     wanted = TUNING_SPLITS if args.split == SPLIT_ALL else (args.split,)
     cases = [
         c
-        for c in load_golden()
+        for c in load_golden(skip_splits=READ_ONLY_SKIP)
         if c.split in wanted and c.expected_outcome in ABSTAIN_LIKE + ANSWERABLE
     ]
     try:

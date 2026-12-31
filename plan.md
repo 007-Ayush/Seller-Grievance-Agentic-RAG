@@ -199,6 +199,8 @@ Estimates assume learning pace, roughly 9 to 10 working days in total.
 
 ### S0. Walking skeleton (about 0.5 day)
 
+S0 status: skeleton built
+
 **What:** the whole graph with **stub nodes** that only append a trace event and set fake values, plus the CLI and the trace printer. No LLM, no retrieval.
 **Why first:** you see the shape of the system and learn `StateGraph`, `add_node`, `add_edge`, `add_conditional_edges`, `compile`, `invoke` and `stream` before anything is hard.
 **Build:** add `langgraph` (version pinned; this edits `pyproject.toml`, so we ask you first); `rag/agents/state.py` (`AgentState`, trace reducer), `rag/agents/trace.py`, `rag/agents/graph.py` (`build_graph`), one stub per node, `rag.ask --mode agentic --trace`.
@@ -207,6 +209,8 @@ Estimates assume learning pace, roughly 9 to 10 working days in total.
 **Checkpoint question:** *What does a node return, and what happens to fields it does not return?*
 
 ### S1. `route` and the oracle experiment (about 1 day)
+
+S1 status: built, E1 pending reviewed labels
 
 **What:** the first real node and the cheapest experiment: **does routing help at all?** It needs no LLM.
 **Build:** `routing.yaml`; a `doc_families` field on `SearchFilter` (Qdrant payload match for dense, filtering while walking the ranking for BM25); the `route` function (pure); a retrieval-only evaluation mode that routes with the case's **expected issue type** (the oracle) and reports doc precision@context (new metric: share of context chunks that come from an expected document) and doc recall@context against unrouted hybrid.

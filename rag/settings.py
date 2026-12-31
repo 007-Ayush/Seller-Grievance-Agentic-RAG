@@ -79,10 +79,23 @@ class RagSettings(BaseSettings):
     gate_enabled: bool = True
     gate_dense_min: float = 0.64  # abstain when the best dense cosine similarity is below this
     gate_coverage_min: float = 0.14  # ...or the idf-weighted question-term coverage is below this
+
+    # Agent (rag/agents, `rag.ask --mode agentic`, see docs/agent.md). All have safe defaults.
+    theta_step: float = 0.9  # GATE 1: classification confidence c1 below this is a gate failure
+    gate1_enforce: bool = False  # False = shadow mode: record `gate1_shadow_fail`, keep going
+    agent_max_rounds: int = 3  # retrieve rounds before the loop gives up (LOW_RETRIEVAL)
+    agent_token_cap: int = 6000  # LLM tokens (in + out) a run may use before it stops (BUDGET)
+    agent_wall_clock_s: float = 90.0  # seconds a run may take before it stops (BUDGET)
+    trace_dir: Path = Path("data/cache/traces")  # one JSONL file per agent run (gitignored)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @field_validator(
-        "model_cache_dir", "embed_cache_dir", "index_dir", "qdrant_path", "llm_cache_dir"
+        "model_cache_dir",
+        "embed_cache_dir",
+        "index_dir",
+        "qdrant_path",
+        "llm_cache_dir",
+        "trace_dir",
     )
     @classmethod
     def _relative_to_repo_root(cls, value: Path) -> Path:

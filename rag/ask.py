@@ -10,6 +10,8 @@ import json
 import sys
 from collections.abc import Sequence
 
+from rag.agents.cli import run_agentic_cli
+from rag.agents.constants import AGENTIC
 from rag.cli_common import (
     add_expand_flags,
     add_floor_flag,
@@ -20,7 +22,7 @@ from rag.cli_common import (
     expand_override,
     settings_for,
 )
-from rag.constants import HYBRID, MODES, REAL, SCOPES
+from rag.constants import DOC_SCOPES, HYBRID, MODES, REAL, SCOPES
 from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE
 from rag.gate import NOT_COVERED_NOTE, GateDecision, closest_titles, describe_signals
 from rag.generation.answer import Answer, build_context
@@ -47,7 +49,7 @@ from rag.retrieval.search import Hit
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rag.ask", description=__doc__)
     parser.add_argument("case", help="the seller's case, in plain words")
-    parser.add_argument("--mode", choices=MODES, default=HYBRID)
+    parser.add_argument("--mode", choices=(*MODES, AGENTIC), default=HYBRID)
     parser.add_argument("-k", "--top-k", type=int, default=None, help="chunks to retrieve")
     parser.add_argument("--scope", choices=SCOPES, default=REAL)
     parser.add_argument("--model", default=None, help="LLM for this run (default LLM_MODEL_MAIN)")
@@ -68,6 +70,11 @@ def _parser() -> argparse.ArgumentParser:
     add_sufficiency_flag(parser)
     parser.add_argument(
         "--no-synonyms", action="store_true", help="hybrid: do not add policy terms to the search"
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="agentic only: also write the trace as a JSONL file and print its path",
     )
     return parser
 
@@ -263,7 +270,16 @@ def _run(args: argparse.Namespace) -> AskResult:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.mode == AGENTIC:
+        if args.scope not in DOC_SCOPES:
+            parser.error(f"--mode {AGENTIC} needs --scope {' or '.join(DOC_SCOPES)}")
+        return run_agentic_cli(
+            args.case, scope=args.scope, settings=settings_for(args), write=args.trace
+        )
+    if args.trace:
+        parser.error(f"--trace only works with --mode {AGENTIC}")
     try:
         result = _run(args)
     except AskError as exc:

@@ -4,14 +4,16 @@ Every search function returns ranked `Hit`s. `scope` filters are applied inside 
 real and synthetic documents are never mixed unless the caller asks for `all`.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Literal
 
 from rag.chunking.models import Chunk
 from rag.constants import ALL, BASIC, BM25, DENSE, EXPAND_MODES, HYBRID, REAL, SCOPES
 from rag.embedding.base import EmbeddingProvider
 from rag.floor import BelowFloor
+from rag.retrieval.families import doc_ids_for_families
 from rag.retrieval.hit import Hit
 from rag.retrieval.index import (
     COLLECTION,
@@ -37,17 +39,45 @@ Mode = Literal["dense", "bm25", "hybrid", "basic"]
 
 @dataclass(frozen=True)
 class SearchFilter:
+    """Which chunks may be returned: a scope, optionally a doc type, optionally doc families.
+
+    `doc_families` (None = no family restriction, exactly the behaviour before routing existed)
+    is how the agent's `route` step narrows a search. Chunks do not store their family, so the
+    family names are turned into the allowed `doc_id`s through the corpus manifest
+    (`rag.retrieval.families`); both retrievers then filter on `doc_id`. An empty collection is
+    an error, not "match nothing": "no restriction" is spelled `None`.
+    """
+
     scope: str = REAL
     doc_type: str | None = None
+    doc_families: Collection[str] | None = None
 
     def __post_init__(self) -> None:
         if self.scope not in SCOPES:
             raise ValueError(f"scope must be one of {SCOPES}, got {self.scope!r}")
+        if self.doc_families is not None:
+            if not self.doc_families:
+                raise ValueError("doc_families is empty: use None for no family restriction")
+            # frozen dataclass: normalise through object.__setattr__ (a tuple or list is fine)
+            object.__setattr__(self, "doc_families", frozenset(self.doc_families))
+
+    @cached_property
+    def allowed_doc_ids(self) -> frozenset[str] | None:
+        """The `doc_id`s of the requested families (None without a family restriction).
+
+        Resolved on first use and then kept, so BM25 does not re-read the manifest per chunk.
+        """
+        if self.doc_families is None:
+            return None
+        return doc_ids_for_families(self.doc_families)
 
     def allows(self, chunk: Chunk) -> bool:
         if self.scope != ALL and chunk.scope != self.scope:
             return False
-        return self.doc_type is None or chunk.doc_type == self.doc_type
+        if self.doc_type is not None and chunk.doc_type != self.doc_type:
+            return False
+        allowed = self.allowed_doc_ids
+        return allowed is None or chunk.doc_id in allowed
 
 
 def dense_search(
@@ -68,6 +98,12 @@ def dense_search(
     if flt.doc_type:
         conditions.append(
             models.FieldCondition(key="doc_type", match=models.MatchValue(value=flt.doc_type))
+        )
+    if flt.allowed_doc_ids is not None:  # a family filter, as an allow-list of doc ids
+        conditions.append(
+            models.FieldCondition(
+                key="doc_id", match=models.MatchAny(any=sorted(flt.allowed_doc_ids))
+            )
         )
     response = index.client().query_points(
         collection_name=collection,

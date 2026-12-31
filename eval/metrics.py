@@ -111,6 +111,54 @@ def trap_hit(must_not_cite: Sequence[Locator], cited: Sequence[Place]) -> bool |
     return any(_any_match(must_not_cite, place) for place in cited)
 
 
+def doc_precision_at_context(locators: Sequence[Locator], context: Sequence[Place]) -> float | None:
+    """Share of the context chunks (what the LLM would see) that come from an expected document.
+
+    Document level: sections are ignored. Duplicates count (two chunks of one right document are
+    two right chunks): it measures how much of the prompt is on topic. None without expected
+    documents (nothing to be precise about) or without context.
+    """
+    docs = doc_level(locators)
+    if not docs or not context:
+        return None
+    return sum(_any_match(docs, place) for place in context) / len(context)
+
+
+def doc_recall_at_context(locators: Sequence[Locator], context: Sequence[Place]) -> float | None:
+    """Share of the expected documents that appear anywhere in the context (None: no locators)."""
+    return recall(doc_level(locators), context)
+
+
+def routing_recall(locators: Sequence[Locator], routed_docs: Sequence[Place]) -> float | None:
+    """Share of the expected documents that lie inside the routed family set.
+
+    `routed_docs` are the documents of the routed families (not retrieved chunks): this asks
+    whether routing even ALLOWED the right document, before search has a chance to find it. A
+    value below 1 is a hard ceiling on what any routed search can recall.
+    """
+    return recall(doc_level(locators), routed_docs)
+
+
+def paired_comparison(
+    before: Sequence[float | None], after: Sequence[float | None], tolerance: float = 1e-9
+) -> dict[str, int]:
+    """Cases where `after` is better / worse / unchanged than `before`, matched by position.
+
+    A pair with a missing value on either side is left out (`n` counts the pairs used). Paired
+    counts say more than two averages: "+4 points" from one big win and "+4 points" from ten
+    small wins are different stories.
+    """
+    if len(before) != len(after):
+        raise ValueError("paired_comparison needs two sequences of the same length")
+    pairs = [(b, a) for b, a in zip(before, after, strict=True) if b is not None and a is not None]
+    return {
+        "better": sum(a - b > tolerance for b, a in pairs),
+        "worse": sum(b - a > tolerance for b, a in pairs),
+        "unchanged": sum(abs(a - b) <= tolerance for b, a in pairs),
+        "n": len(pairs),
+    }
+
+
 def tokens(text: str) -> set[str]:
     """Lowercase word set (no stopword list: it is only used to compare two texts)."""
     return set(_WORD.findall(text.lower()))

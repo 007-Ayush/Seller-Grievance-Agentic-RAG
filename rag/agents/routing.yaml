@@ -1,0 +1,64 @@
+# Routing as data (plan section 7, decision D6): which document families may be searched for
+# each issue type. Family names are the manifest's `doc_family` (`python -m rag.corpus manifest`);
+# `tests/agents/test_routing.py` fails when a name is not in the corpus.
+#
+# The order inside a list is the order shown in traces; it has no effect on retrieval.
+#
+# The appeal trap: appealing an ACCOUNT suspension is a different process from the one-time
+# appeal of a DISPUTE DECISION. `appeal` therefore lists both guides; the answer must say which
+# process applies.
+
+routes:
+  suspension_termination:
+    - suppression-pause-suspension-termination
+    - seller-performance-standards
+    - marketplace-terms-of-use
+    - appeal-account-suspension-suppression
+    - selling-privileges
+  appeal:
+    - appeal-account-suspension-suppression
+    - appeal-dispute-decision
+    - suppression-pause-suspension-termination
+    - wfs-returns-reimbursement-disputes
+    - selling-privileges
+  performance_standards:
+    - seller-performance-standards
+    - suppression-pause-suspension-termination
+    - seller-fulfilled-returns
+  prohibited_products:
+    - prohibited-products-overview
+    - prohibited-alcohol
+    - prohibited-childrens-products
+    - prohibited-cosmetics
+    - prohibited-drugs-paraphernalia
+    - prohibited-firearms
+    - prohibited-food-products
+    - prohibited-hazardous-items
+    - prohibited-intellectual-property
+    - prohibited-jewelry-covered-goods
+    - prohibited-medical-devices
+    - prohibited-offensive-content
+    - prohibited-recalled-products
+  fees:
+    - referral-fees-contract-categories
+    - wfs-fees
+    - wfs-returns-reimbursement-disputes
+  returns_disputes:
+    - seller-fulfilled-returns
+    - dispute-customer-return
+    - wfs-returns-overview
+    - wfs-returns-reimbursement-disputes
+    - appeal-dispute-decision
+  other: []  # always a human: never routed
+
+# Documents that exist only in the synthetic scope (never mixed with real ones). The family is
+# added to the issue types listed here when the case's scope is `synthetic`. ASSUMPTION: an
+# agreement is relevant to these five issue types and not to prohibited_products.
+synthetic:
+  family: acme-seller-agreement
+  issue_types:
+    - suspension_termination
+    - appeal
+    - performance_standards
+    - fees
+    - returns_disputes

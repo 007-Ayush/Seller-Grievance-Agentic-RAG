@@ -16,6 +16,7 @@ from typing import Any
 from eval.golden import (
     DEV,
     HOLDOUT2,
+    READ_ONLY_SKIP,
     SPLIT_ALL,
     SPLITS,
     TUNING_SPLITS,
@@ -30,6 +31,7 @@ from eval.metrics import (
     CaseScore,
     aggregate,
 )
+from eval.oracle import ORACLE_MODE, run_oracle
 from eval.probes import load_probes
 from eval.report import (
     MODE_NAMES,
@@ -80,7 +82,13 @@ MATCHING_LEVELS = {
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m eval.run", description=__doc__)
-    parser.add_argument("--mode", choices=[*MODE_NAMES, "both"], default="both")
+    parser.add_argument(
+        "--mode",
+        choices=[*MODE_NAMES, "both", ORACLE_MODE],
+        default="both",
+        help=f"basic, hybrid or both; {ORACLE_MODE}: oracle-routing experiment (needs "
+        "--retrieval-only, dev or test)",
+    )
     parser.add_argument("--split", choices=[*SPLITS, SPLIT_ALL], default=DEV)
     parser.add_argument("--limit", type=int, default=None, help="run only the first N cases")
     parser.add_argument(
@@ -286,12 +294,28 @@ def _settings_used(
     }
 
 
-def _case_counts(golden: list[Case], cases: list[Case]) -> dict[str, int]:
-    """How many cases exist and how many can feed each kind of metric (counts only)."""
+def skipped_splits(split: str) -> tuple[str, ...]:
+    """The splits this run must not even parse: everything the final evaluation reserves.
+
+    Only `--split holdout2` loads the holdout2 rows (`all` means dev + test, see `select_cases`).
+    """
+    return () if split == HOLDOUT2 else READ_ONLY_SKIP
+
+
+def _case_counts(
+    golden: list[Case], cases: list[Case], skipped: tuple[str, ...] = ()
+) -> dict[str, int | None]:
+    """How many cases exist and how many can feed each kind of metric (counts only).
+
+    A split that was not loaded (`skipped`) has no count (None): zero would be a false claim.
+    """
     outcomes = [case.expected_outcome for case in cases]
     return {
         "golden": len(golden),
-        **{split: sum(case.split == split for case in golden) for split in SPLITS},
+        **{
+            split: None if split in skipped else sum(case.split == split for case in golden)
+            for split in SPLITS
+        },
         "run": len(cases),
         "with_expected_sections": sum(bool(case.expected_sections) for case in cases),
         "with_source_text": sum(bool(case.source_text) for case in cases),
@@ -316,6 +340,8 @@ def _error_notes(metrics: dict[str, dict[str, Any]], args: argparse.Namespace) -
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.mode == ORACLE_MODE:  # a separate experiment with its own table (see eval.oracle)
+        return run_oracle(args)
     cache_mode = args.cache or ("writeonly" if args.no_cache else None)
     if args.no_cache and args.cache not in (None, "writeonly"):
         print("error: --no-cache conflicts with --cache " + args.cache, file=sys.stderr)
@@ -325,7 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     if cache_mode:
         settings = settings.model_copy(update={"llm_cache_mode": cache_mode})
     try:
-        golden = load_golden()
+        skipped = skipped_splits(args.split)
+        golden = load_golden(skip_splits=skipped)
         if not args.retrieval_only:
             load_prompt(args.prompt_version or settings.prompt_version)
     except ValueError as exc:
@@ -335,8 +362,10 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         print(f"error: no cases in split {args.split!r}", file=sys.stderr)
         return 2
-    counts = _case_counts(golden, cases)
-    per_split = ", ".join(f"{split} {counts[split]}" for split in SPLITS)
+    counts = _case_counts(golden, cases, skipped)
+    per_split = ", ".join(
+        f"{split} {'not loaded' if counts[split] is None else counts[split]}" for split in SPLITS
+    )
     print(
         f"Golden set: {counts['golden']} cases ({per_split}); running {len(cases)} ({args.split})."
     )

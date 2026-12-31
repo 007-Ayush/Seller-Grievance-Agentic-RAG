@@ -109,6 +109,29 @@ class CachedLLM:
             self._store(key, result)
         return result
 
+    def peek(
+        self,
+        system: str,
+        user: str,
+        *,
+        model: str | None = None,
+        schema: dict[str, Any] | None = None,
+        temperature: float = 0.0,
+        seed: int | None = None,
+    ) -> LLMResult | None:
+        """The stored reply for exactly this call, or None. NEVER contacts the provider.
+
+        For tools that want a reply only if an earlier run already paid for it (the label
+        review shows cached proposals without ever calling the model). Same key as `complete`.
+        """
+        if temperature > 0 or not self._read:
+            return None
+        started = time.perf_counter()
+        row = self._lookup(self._key(system, user, model, schema, temperature, seed))
+        if row is None:
+            return None
+        return LLMResult(*row, latency_s=time.perf_counter() - started, cached=True)
+
     def stream(
         self,
         system: str,

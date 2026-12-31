@@ -288,6 +288,8 @@ stores; `off`: no cache),
 `PROMPT_VERSION=answer_v7`, `GATE_ENABLED=true`, `GATE_DENSE_MIN=0.64`, `GATE_COVERAGE_MIN=0.14`,
 `RETRIEVAL_FLOOR_ENABLED=true`, `RETRIEVAL_FLOOR_DENSE_HYBRID=0.62`,
 `RETRIEVAL_FLOOR_DENSE_BASIC=0.52`, `SUFFICIENCY_ABSTAIN=true` (only matters for `answer_v7`).
+The agent settings (`THETA_STEP`, `GATE1_ENFORCE`, `AGENT_MAX_ROUNDS`, `AGENT_TOKEN_CAP`,
+`AGENT_WALL_CLOCK_S`, `TRACE_DIR`) are in `docs/agent.md`.
 To use another model, run `ollama pull <name>`, then either `LLM_MODEL_MAIN=<name> uv run
 python -m rag.ask ...`, set it in `.env`, or pass `--model <name>`. Settings are read from the
 environment and `.env` (names are the field names in upper case, no prefix), and the model used is

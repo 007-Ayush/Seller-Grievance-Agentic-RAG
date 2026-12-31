@@ -10,7 +10,7 @@ import sys
 import time
 from statistics import mean, median
 
-from eval.golden import DEV, HOLDOUT2, SPLITS, load_golden
+from eval.golden import DEV, HOLDOUT2, READ_ONLY_SKIP, SPLITS, load_golden
 from rag.cli_common import error_exit, open_or_report
 from rag.constants import HYBRID
 from rag.pipeline import retrieve
@@ -31,7 +31,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     settings = get_settings()
     model = args.model or settings.rerank_model
-    questions = [c.question for c in load_golden() if c.split == args.split]
+    questions = [
+        c.question for c in load_golden(skip_splits=READ_ONLY_SKIP) if c.split == args.split
+    ]
     resources = open_or_report(settings)
     if resources is None:
         return 1
