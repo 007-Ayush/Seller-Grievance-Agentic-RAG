@@ -7,6 +7,7 @@ import pytest
 
 import rag.ask as ask
 import rag.pipeline as pipeline
+import rag.retrieval.search as search
 from rag.chunking.fixed import chunk_fixed
 from rag.chunking.models import Chunk, DocMeta
 from rag.generation import FakeLLM
@@ -190,7 +191,7 @@ def test_ask_prints_cited_answer_and_skips_the_llm_without_hits(
     )
     monkeypatch.setattr(pipeline, "get_embedding_provider", lambda settings: Closable())
     monkeypatch.setattr(pipeline, "load_index", lambda settings, expected_model=None: Closable())
-    monkeypatch.setattr(pipeline, "search_with_signals", lambda *args, **kwargs: (found, None))
+    monkeypatch.setattr(search, "search_with_signals", lambda *args, **kwargs: (found, None))
     monkeypatch.setattr(pipeline, "get_llm", lambda settings: llm)
 
     assert ask.main(["my case", "--mode", "basic"]) == 0
@@ -221,7 +222,7 @@ def test_run_ask_returns_the_full_result_and_leaves_shared_resources_open(
     llm = FakeLLM([reply([claim])])
     index = Index()
     monkeypatch.setattr(
-        pipeline, "search_with_signals", lambda *args, **kwargs: (list(HITS), None)
+        search, "search_with_signals", lambda *args, **kwargs: (list(HITS), None)
     )
     # provider is None: `close()` on it would raise, so this also proves the caller's resources
     # are not closed by run_ask. Only the Qdrant client is released (once, after retrieval).

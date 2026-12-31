@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pymupdf
 
+from rag.constants import REAL
 from rag.parsing.blocks import (
     BlockBuilder,
     HeadingClassifier,
@@ -156,7 +157,7 @@ def parse_pdf(path: str | Path) -> ParsedDocument:
         date_confirmed=entry.date_confirmed,
         tables=tables,
         source_sha256=file_sha256(path),
-        scope="real",
+        scope=REAL,
         local_only=True,
         doc_family=entry.short_name,
         version=last_updated or "undated",

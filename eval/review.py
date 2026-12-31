@@ -22,6 +22,7 @@ from eval.golden import (
     load_cases,
     write_cases,
 )
+from eval.metrics import ABSTAIN_LIKE
 from rag.retrieval.index import IndexProblem, load_index
 from rag.settings import get_settings
 
@@ -81,7 +82,7 @@ def review(
             elif key == "o":
                 outcome = ask(f"Outcome ({'/'.join(OUTCOMES)}): ").strip().lower()
                 if outcome in OUTCOMES:
-                    gone = outcome in ("abstain", "human")  # no sources are expected then
+                    gone = outcome in ABSTAIN_LIKE  # no sources are expected then
                     case = replace(case, expected_outcome=outcome)
                     case = replace(case, expected_sections=[] if gone else case.expected_sections)
                     remaining = [case if old.id == case.id else old for old in remaining]

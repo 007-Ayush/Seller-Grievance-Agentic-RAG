@@ -1,7 +1,8 @@
 """Evaluation metrics as pure functions: no index, no LLM, no files (so they are easy to test).
 
 Vocabulary:
-- A `Locator` says where an answer should come from: a document substring and, optionally, a
+- A `Locator` (defined in `eval.golden`, it is part of the case schema) says where an answer
+  should come from: a document substring and, optionally, a
   section substring (titles and headings only, never policy text).
 - A `Place` says where a retrieved chunk or a cited chunk really is.
 - A locator MATCHES a place when its doc text is in the place's doc_id or doc_title AND (no section
@@ -23,17 +24,14 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Any
 
-ABSTAIN_LIKE = ("abstain", "human")  # expected outcomes that mean "give no answer"
-ANSWERABLE = ("answer", "partial")  # expected outcomes that mean "give an answer"
+from eval.golden import ABSTAIN, ANSWER, HUMAN, PARTIAL, Locator
+from rag.constants import BASIC
+
+ABSTAIN_LIKE = (ABSTAIN, HUMAN)  # expected outcomes that mean "give no answer"
+ANSWERABLE = (ANSWER, PARTIAL)  # expected outcomes that mean "give an answer"
 OVERLAP_THRESHOLD = 0.5
-FIXED_CHUNK_MODES = ("basic",)  # modes whose chunks have no section path
+FIXED_CHUNK_MODES = (BASIC,)  # modes whose chunks have no section path
 _WORD = re.compile(r"[a-z0-9']+")
-
-
-@dataclass(frozen=True)
-class Locator:
-    doc: str
-    section: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,13 +137,13 @@ def overlap_hit(
 def predict_outcome(claims: int, not_covered: int) -> str:
     """'abstain' without claims, 'partial' with claims and gaps, else 'answer'."""
     if claims == 0:
-        return "abstain"
-    return "partial" if not_covered else "answer"
+        return ABSTAIN
+    return PARTIAL if not_covered else ANSWER
 
 
 def outcome_correct(expected: str, predicted: str) -> bool:
     """`human` counts as `abstain` (a person takes over, so no answer is expected)."""
-    return ("abstain" if expected == "human" else expected) == predicted
+    return (ABSTAIN if expected == HUMAN else expected) == predicted
 
 
 @dataclass

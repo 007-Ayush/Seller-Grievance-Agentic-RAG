@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rag.constants import DOC_SCOPES, REAL, SYNTHETIC
 from rag.parsing.cache import is_current, load_cache
 from rag.parsing.files import SUPPORTED_SUFFIXES, file_sha256, list_files
 from rag.parsing.frontmatter import FrontMatterError, split_front_matter
@@ -16,7 +17,7 @@ from rag.parsing.models import ParsedDocument
 from rag.parsing.registry import RegistryEntry, find_entry, lookup
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCOPE_DIRS = ("real", "synthetic")
+SCOPE_DIRS = DOC_SCOPES  # one folder per scope, named after it
 
 # Cache states of one source file.
 FRESH = "fresh"  # same bytes, same parser and schema version
@@ -100,7 +101,7 @@ class FileFacts:
     def declared_scope(self) -> str:
         """What the file says it is (a Markdown file must declare `synthetic: true`)."""
         fields = self.front_matter or {}
-        return "synthetic" if self.suffix == ".md" and fields.get("synthetic") is True else "real"
+        return SYNTHETIC if self.suffix == ".md" and fields.get("synthetic") is True else REAL
 
     def identity(self) -> Identity:
         if self.cached is not None:

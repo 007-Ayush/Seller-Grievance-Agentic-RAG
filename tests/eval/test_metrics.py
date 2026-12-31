@@ -2,9 +2,9 @@
 
 import pytest
 
+from eval.golden import Locator
 from eval.metrics import (
     CaseScore,
-    Locator,
     Place,
     aggregate,
     citation_precision,
@@ -90,7 +90,9 @@ def test_answerability_metrics_come_with_their_counts() -> None:
     scores = [
         CaseScore("a", "abstain", predicted="abstain", claims=0, verified=0),
         CaseScore("b", "human", predicted="partial", claims=2, verified=1, flagged=True),
-        CaseScore("c", "answer", predicted="answer", claims=3, verified=3, flagged=False, trap=True),
+        CaseScore(
+            "c", "answer", predicted="answer", claims=3, verified=3, flagged=False, trap=True
+        ),
         CaseScore("d", "partial", predicted="partial", claims=2, verified=2, flagged=True),
         CaseScore("e", "answer", predicted="abstain", claims=0, verified=0),
         CaseScore("f", "answer", error="model unreachable"),  # counted, never averaged

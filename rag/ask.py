@@ -10,37 +10,46 @@ import json
 import sys
 from collections.abc import Sequence
 
+from rag.cli_common import (
+    add_expand_flags,
+    add_floor_flag,
+    add_gate_flag,
+    add_rerank_flag,
+    add_sufficiency_flag,
+    error_exit,
+    expand_override,
+    settings_for,
+)
+from rag.constants import HYBRID, MODES, REAL, SCOPES
 from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE
 from rag.gate import NOT_COVERED_NOTE, GateDecision, closest_titles, describe_signals
 from rag.generation.answer import Answer, build_context
 from rag.generation.partial import progress
+from rag.messages import (
+    ABSTAINED,
+    CLOSEST_LOW_CONFIDENCE,
+    MISSING_INFO_TITLE,
+    NOT_COVERED_TITLE,
+    SOURCES_DO_NOT_ANSWER,
+    VERDICT_QUESTION,
+)
 from rag.pipeline import (
     BANNER,
-    DEFAULT_K,
     AskError,
     AskResult,
     result_payload,
     run_ask_stream,
 )
 from rag.retrieval.query import NormalizedQuery
-from rag.retrieval.search import SCOPES, Hit
-from rag.search import (
-    add_expand_flags,
-    add_floor_flag,
-    add_gate_flag,
-    add_rerank_flag,
-    add_sufficiency_flag,
-    expand_override,
-    settings_for,
-)
+from rag.retrieval.search import Hit
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rag.ask", description=__doc__)
     parser.add_argument("case", help="the seller's case, in plain words")
-    parser.add_argument("--mode", choices=sorted(DEFAULT_K), default="hybrid")
+    parser.add_argument("--mode", choices=MODES, default=HYBRID)
     parser.add_argument("-k", "--top-k", type=int, default=None, help="chunks to retrieve")
-    parser.add_argument("--scope", choices=SCOPES, default="real")
+    parser.add_argument("--scope", choices=SCOPES, default=REAL)
     parser.add_argument("--model", default=None, help="LLM for this run (default LLM_MODEL_MAIN)")
     parser.add_argument(
         "--prompt-version",
@@ -91,10 +100,10 @@ def format_reading(query: NormalizedQuery) -> str:
 
 def format_abstained(gate: GateDecision, hits: Sequence[Hit]) -> str:
     """The banner for a question the confidence gate refused (no LLM was called)."""
-    lines = [f"Abstained: {gate.reason}"]
+    lines = [f"{ABSTAINED}: {gate.reason}"]
     if gate.signals:
         lines.append(f"Evidence: {describe_signals(gate.signals)}")
-    lines += [NOT_COVERED_NOTE, "", "Closest documents (low confidence):"]
+    lines += [NOT_COVERED_NOTE, "", f"{CLOSEST_LOW_CONFIDENCE}:"]
     lines += [f"  - {title}" for title in closest_titles(hits)]
     return "\n".join(lines)
 
@@ -110,10 +119,10 @@ def _bullets(items: list[str]) -> list[str]:
 
 def format_model_abstained(answer: Answer, hits: Sequence[Hit], mode: str) -> str:
     """The banner for an answer the model itself refused: its sources do not answer the question."""
-    lines = ["Abstained: the sources do not answer this question"]
+    lines = [f"{ABSTAINED}: {SOURCES_DO_NOT_ANSWER}"]
     if answer.sufficiency_reason:
         lines.append(f"Reason (the model's own words): {answer.sufficiency_reason}")
-    lines += ["", "Not covered", *_bullets(answer.not_covered)]
+    lines += ["", NOT_COVERED_TITLE, *_bullets(answer.not_covered)]
     lines += ["", "Closest documents (titles only):"]
     lines += [f"  - {title}" for title in closest_titles(hits)]
     lines += ["", _footer(answer, mode)]
@@ -137,7 +146,7 @@ def format_answer(answer: Answer, mode: str) -> str:
     if answer.sufficiency:
         reason = f": {answer.sufficiency_reason}" if answer.sufficiency_reason else ""
         applied = " (not applied, claims kept)" if answer.sufficiency == "no" else ""
-        lines.append(f"Do the sources answer it? {answer.sufficiency}{reason}{applied}\n")
+        lines.append(f"{VERDICT_QUESTION} {answer.sufficiency}{reason}{applied}\n")
     lines.append("Answer")
     for position, claim in enumerate(answer.claims, start=1):
         lines.append(f"{position}. {claim.text}")
@@ -153,8 +162,8 @@ def format_answer(answer: Answer, mode: str) -> str:
             lines.append(f"   ({note})")
     if not answer.claims:
         lines.append("  (none)")
-    lines += ["", "Not covered", *_bullets(answer.not_covered)]
-    lines += ["", "Missing information", *_bullets(answer.missing_info)]
+    lines += ["", NOT_COVERED_TITLE, *_bullets(answer.not_covered)]
+    lines += ["", MISSING_INFO_TITLE, *_bullets(answer.missing_info)]
     if answer.suppressed_claims:
         lines.append(f"({answer.suppressed_claims} claims dropped: the model said 'no')")
     lines += ["", _footer(answer, mode)]
@@ -188,7 +197,7 @@ class _LivePrinter:
         seen = progress(self.text)
         if seen.verdict and not self.verdict_shown:  # the model's verdict comes before any claim
             self.verdict_shown = True
-            print(f"  Do the sources answer it? {seen.verdict}")
+            print(f"  {VERDICT_QUESTION} {seen.verdict}")
         claims = seen.claims
         while self.claim < len(claims):
             current = claims[self.claim]
@@ -258,8 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = _run(args)
     except AskError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return error_exit(exc)
     if result.floor_blocked:  # the banner was printed while running; --json prints the object
         if args.json:
             _print_result(result, args)

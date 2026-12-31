@@ -13,7 +13,15 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from eval.golden import TUNING_SPLITS, Case, load_golden
+from eval.golden import (
+    DEV,
+    HOLDOUT2,
+    SPLIT_ALL,
+    SPLITS,
+    TUNING_SPLITS,
+    Case,
+    load_golden,
+)
 from eval.metrics import (
     ABSTAIN_LIKE,
     ANSWERABLE,
@@ -32,22 +40,23 @@ from eval.report import (
     write_summary,
 )
 from eval.scoring import RECALL_K, add_generation, score_retrieval
-from rag.floor import floor_for
-from rag.gate import check
-from rag.generation import CACHE_MODES
-from rag.generation.answer import Answer, load_prompt
-from rag.pipeline import DEFAULT_K, AskError, AskResources, open_resources, retrieve, run_ask
-from rag.retrieval.search import EXPAND_MODES
-from rag.search import (
+from rag.cli_common import (
     add_floor_flag,
     add_gate_flag,
     add_rerank_flag,
     add_sufficiency_flag,
+    open_or_report,
     settings_for,
 )
+from rag.constants import DEFAULT_K, EXPAND_MODES, REAL
+from rag.floor import floor_for
+from rag.gate import check
+from rag.generation import CACHE_MODES
+from rag.generation.answer import Answer, load_prompt
+from rag.pipeline import AskError, AskResources, retrieve, run_ask
 from rag.settings import RagSettings
 
-SCOPE = "real"
+SCOPE = REAL
 CAUGHT = (RuntimeError, ValueError, OSError)  # AskError is a RuntimeError
 TEST_WARNING = (
     "!!! TEST/HOLDOUT SPLIT IN THIS RUN: do not tune anything on it (test is contaminated; "
@@ -72,9 +81,7 @@ MATCHING_LEVELS = {
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m eval.run", description=__doc__)
     parser.add_argument("--mode", choices=[*MODE_NAMES, "both"], default="both")
-    parser.add_argument(
-        "--split", choices=["dev", "test", "holdout", "holdout2", "all"], default="dev"
-    )
+    parser.add_argument("--split", choices=[*SPLITS, SPLIT_ALL], default=DEV)
     parser.add_argument("--limit", type=int, default=None, help="run only the first N cases")
     parser.add_argument(
         "--retrieval-only", action="store_true", help="no LLM: retrieval metrics only"
@@ -209,7 +216,7 @@ def select_cases(cases: list[Case], split: str, limit: int | None) -> list[Case]
     chosen = [
         case
         for case in cases
-        if case.split == split or (split == "all" and case.split in TUNING_SPLITS)
+        if case.split == split or (split == SPLIT_ALL and case.split in TUNING_SPLITS)
     ]
     return chosen[:limit] if limit else chosen
 
@@ -284,10 +291,7 @@ def _case_counts(golden: list[Case], cases: list[Case]) -> dict[str, int]:
     outcomes = [case.expected_outcome for case in cases]
     return {
         "golden": len(golden),
-        "dev": sum(case.split == "dev" for case in golden),
-        "test": sum(case.split == "test" for case in golden),
-        "holdout": sum(case.split == "holdout" for case in golden),
-        "holdout2": sum(case.split == "holdout2" for case in golden),
+        **{split: sum(case.split == split for case in golden) for split in SPLITS},
         "run": len(cases),
         "with_expected_sections": sum(bool(case.expected_sections) for case in cases),
         "with_source_text": sum(bool(case.source_text) for case in cases),
@@ -332,16 +336,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no cases in split {args.split!r}", file=sys.stderr)
         return 2
     counts = _case_counts(golden, cases)
+    per_split = ", ".join(f"{split} {counts[split]}" for split in SPLITS)
     print(
-        f"Golden set: {counts['golden']} cases (dev {counts['dev']}, test {counts['test']}, "
-        f"holdout {counts['holdout']}, holdout2 {counts['holdout2']}); "
-        f"running {len(cases)} ({args.split})."
+        f"Golden set: {counts['golden']} cases ({per_split}); running {len(cases)} ({args.split})."
     )
-    print({"dev": DEV_REMINDER, "holdout2": HOLDOUT2_WARNING}.get(args.split, TEST_WARNING))
-    try:
-        resources = open_resources(settings)
-    except AskError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    print({DEV: DEV_REMINDER, HOLDOUT2: HOLDOUT2_WARNING}.get(args.split, TEST_WARNING))
+    resources = open_or_report(settings)
+    if resources is None:
         return 1
     try:
         scores = {mode: run_mode(mode, cases, args, settings, resources) for mode in modes}

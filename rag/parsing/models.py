@@ -8,13 +8,13 @@ round-trip so parsed documents can be cached on disk and re-chunked without re-r
 from dataclasses import asdict, dataclass, field
 from typing import Any, Self
 
+from rag.constants import DOC_SCOPES, REAL
+
 # Bump SCHEMA_VERSION when the shape of `ParsedDocument` / `Block` changes, and PARSER_VERSION
 # when parser behaviour changes (new cleaning rule, new meta key, ...). Either bump makes the
 # parse cache treat every existing output as stale, so `python -m rag.parsing` re-parses.
 SCHEMA_VERSION = 1
 PARSER_VERSION = "1.0.0"
-
-SCOPES = ("real", "synthetic")
 
 BLOCK_KINDS = (
     "heading",
@@ -94,7 +94,7 @@ class ParsedDocument:
     schema_version: int = SCHEMA_VERSION
     parser_version: str = PARSER_VERSION
     source_sha256: str = ""
-    scope: str = "real"
+    scope: str = REAL
     local_only: bool = True
     doc_family: str = ""
     version: str = ""
@@ -103,7 +103,7 @@ class ParsedDocument:
     source_url: str | None = None
 
     def __post_init__(self) -> None:
-        if self.scope not in SCOPES:
+        if self.scope not in DOC_SCOPES:
             raise ValueError(f"unknown scope {self.scope!r}")
 
     def to_dict(self) -> dict[str, Any]:
@@ -116,7 +116,7 @@ class ParsedDocument:
         A payload without `schema_version` predates versioning, so it gets 0 and the parse
         cache treats it as stale.
         """
-        scope = data.get("scope", "real")
+        scope = data.get("scope", REAL)
         return cls(
             source_file=data["source_file"],
             title=data["title"],
@@ -134,7 +134,7 @@ class ParsedDocument:
             parser_version=data.get("parser_version", ""),
             source_sha256=data.get("source_sha256", ""),
             scope=scope,
-            local_only=data.get("local_only", scope == "real"),
+            local_only=data.get("local_only", scope == REAL),
             doc_family=data.get("doc_family", ""),
             version=data.get("version", ""),
             effective_date=data.get("effective_date"),

@@ -29,19 +29,26 @@ from dataclasses import replace
 from typing import Any
 
 from eval.golden import (
+    ABSTAIN,
+    ANSWER,
     DRAFTS_PATH,
     GOLDEN_PATH,
+    HOLDOUT,
+    HOLDOUT2,
     LOCAL_PATH,
+    PARTIAL,
     SPLITS,
     Case,
+    Locator,
     guess_issue_type,
     load_cases,
     split_for,
     write_cases,
 )
-from eval.metrics import Locator, tokens
+from eval.metrics import tokens
 from eval.probes import load_probes
 from rag.chunking.models import Chunk
+from rag.constants import REAL
 from rag.generation import LLMProvider, LLMUnavailable, get_llm
 from rag.retrieval.index import IndexProblem, load_index
 from rag.settings import RagSettings, get_settings
@@ -54,7 +61,7 @@ TOP_UP_ROUNDS = 4  # extra calls per kind when duplicates or unusable replies le
 MAX_QUESTION_CHARS = 300
 COPIED_WORDS = 8  # a question sharing this many consecutive words with its chunk quotes the text
 TEMPERATURE = 0.7
-FRESH_SPLITS = ("holdout", "holdout2")  # splits that must come from passages no case used
+FRESH_SPLITS = (HOLDOUT, HOLDOUT2)  # splits that must come from passages no case used
 
 _STYLE = (
     "Write in the first person, in the plain, slightly informal words a real seller would use. "
@@ -166,7 +173,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def eligible(chunk: Chunk) -> bool:
-    return chunk.scope == "real" and not chunk.boilerplate and chunk.token_count >= MIN_TOKENS
+    return chunk.scope == REAL and not chunk.boilerplate and chunk.token_count >= MIN_TOKENS
 
 
 def sample_chunks(chunks: list[Chunk], n: int, rng: random.Random) -> list[Chunk]:
@@ -240,13 +247,13 @@ def make_case(question: str, outcome: str, chunk: Chunk | None) -> Case:
     issue = "other"
     if chunk:
         # a partial question lacks a fact, so any section of the document family may answer it
-        section = chunk.section_path[-1] if chunk.section_path and outcome != "partial" else None
+        section = chunk.section_path[-1] if chunk.section_path and outcome != PARTIAL else None
         locators = [Locator(chunk.doc_id, section)]
         issue = guess_issue_type(chunk.doc_id)
     notes = {
-        "answer": "Drafted from one chunk; check that it is answerable.",
-        "partial": "Drafted with a key seller fact missing.",
-        "abstain": "Drafted as out of scope.",
+        ANSWER: "Drafted from one chunk; check that it is answerable.",
+        PARTIAL: "Drafted with a key seller fact missing.",
+        ABSTAIN: "Drafted as out of scope.",
     }[outcome]
     return Case(
         id=case_id,
@@ -350,7 +357,7 @@ def draft_out_of_scope(
             for text in (str(item).strip() for item in found):
                 if len(got) < target and usable(text) and not refers_to_documents(text, titles):
                     if questions.accept(text):
-                        got.append(make_case(text, "abstain", None))
+                        got.append(make_case(text, ABSTAIN, None))
         drafts += got
     return drafts
 
@@ -384,13 +391,13 @@ def main(argv: list[str] | None = None) -> int:
         used = {case.source_text for case in known_cases if case.source_text}
         fresh_chunks = [chunk for chunk in index.chunks if chunk.text not in used]
     sampled = sample_chunks(fresh_chunks, n + partial_count, random.Random(args.seed))
-    titles = sorted({chunk.doc_title for chunk in index.chunks if chunk.scope == "real"})
+    titles = sorted({chunk.doc_title for chunk in index.chunks if chunk.scope == REAL})
     try:
         answer, skipped_a = draft_from_chunks(
-            llm, settings, sampled[:n], ANSWER_SYSTEM, "answer", args.seed, questions
+            llm, settings, sampled[:n], ANSWER_SYSTEM, ANSWER, args.seed, questions
         )
         partial, skipped_p = draft_from_chunks(
-            llm, settings, sampled[n:], PARTIAL_SYSTEM, "partial", args.seed + 1000, questions
+            llm, settings, sampled[n:], PARTIAL_SYSTEM, PARTIAL, args.seed + 1000, questions
         )
         abstain = draft_out_of_scope(
             llm, settings, titles, abstain_count, args.seed + 2000, questions

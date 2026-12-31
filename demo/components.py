@@ -9,14 +9,26 @@ import html
 
 import streamlit as st
 
+from rag.constants import BASIC, HYBRID
 from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE
 from rag.gate import NOT_COVERED_NOTE, closest_titles, describe_signals
 from rag.generation.answer import Answer, Claim
 from rag.generation.partial import StreamProgress
+from rag.messages import (
+    ABSTAINED,
+    CLOSEST_LOW_CONFIDENCE,
+    MISSING_INFO_TITLE,
+    NOT_COVERED_TITLE,
+    SOURCES_DO_NOT_ANSWER,
+    VERDICT_QUESTION,
+    WEAK_EVIDENCE,
+)
 from rag.pipeline import AskResult, result_payload
 from rag.retrieval.search import Hit
 
-MODE_LABELS = {"basic": "Basic RAG (Version A)", "hybrid": "Hybrid RAG (Version B)"}
+# One entry per `rag.constants.MODES` (tests/test_constants.py checks it).
+MODE_LABELS = {BASIC: "Basic RAG (Version A)", HYBRID: "Hybrid RAG (Version B)"}
+# One entry per `rag.constants.EXPAND_MODES`, in the same order.
 EXPAND_LABELS = {
     "procedural": "Procedural questions only",
     "always": "Always",
@@ -49,7 +61,7 @@ CSS = """
 @keyframes sga-blink{50%{opacity:0}}
 .sga-typing::after{content:"\\2588";margin-left:2px;opacity:.6;animation:sga-blink 1s steps(1) infinite}
 </style>
-"""
+"""  # noqa: E501 (CSS lines are kept as written)
 
 
 def inject_css() -> None:
@@ -86,7 +98,7 @@ def verdict_text(verdict: str | None, reason: str = "") -> str:
     """'Do the sources answer it? partly: reason' (empty when the prompt gives no verdict)."""
     if not verdict:
         return ""
-    return f"Do the sources answer it? {verdict}" + (f": {reason}" if reason else "")
+    return f"{VERDICT_QUESTION} {verdict}" + (f": {reason}" if reason else "")
 
 
 def live_html(drafting: StreamProgress, note: str) -> str:
@@ -196,15 +208,16 @@ def _render_floor_blocked(result: AskResult) -> None:
 def _render_gated(result: AskResult) -> None:
     """The confidence gate refused the question: why, the signal values, the closest documents."""
     st.warning(
-        "**Abstained: weak evidence.** The retrieved sources barely match this question, so it "
-        "may be outside the available Walmart Marketplace documents. The model was not called.\n\n"
+        f"**{ABSTAINED}: {WEAK_EVIDENCE}.** The retrieved sources barely match this question, "
+        "so it may be outside the available Walmart Marketplace documents. The model was not "
+        "called.\n\n"
         f"Why: {result.gate_reason} (signal value < threshold)."
     )
     st.markdown("#### Answer")
     st.info(NOT_COVERED_NOTE)
     if result.signals:
         st.caption("Evidence: " + describe_signals(result.signals))
-    st.markdown("**Closest documents (low confidence)**")
+    st.markdown(f"**{CLOSEST_LOW_CONFIDENCE}**")
     for title in closest_titles(result.hits):
         st.markdown(f"- {title}")
     st.caption(
@@ -218,8 +231,8 @@ def _render_model_abstained(result: AskResult) -> None:
     """The model judged that the sources do not answer the question: reason, gaps, titles only."""
     answer = result.answer
     reason = f" {answer.sufficiency_reason}" if answer.sufficiency_reason else ""
-    st.warning(f"**Abstained: the sources do not answer this question.**{reason}")
-    st.markdown(_gap_box("Not covered", answer.not_covered), unsafe_allow_html=True)
+    st.warning(f"**{ABSTAINED}: {SOURCES_DO_NOT_ANSWER}.**{reason}")
+    st.markdown(_gap_box(NOT_COVERED_TITLE, answer.not_covered), unsafe_allow_html=True)
     with st.expander("Closest documents (titles only; they do not answer the question)"):
         for title in closest_titles(result.hits):
             st.markdown(f"- {title}")
@@ -249,8 +262,8 @@ def render_result(result: AskResult, *, show_chunks: bool) -> None:
     st.markdown("#### Answer")
     _render_answer(answer, result.warnings)
     left, right = st.columns(2)
-    left.markdown(_gap_box("Not covered", answer.not_covered), unsafe_allow_html=True)
-    right.markdown(_gap_box("Missing information", answer.missing_info), unsafe_allow_html=True)
+    left.markdown(_gap_box(NOT_COVERED_TITLE, answer.not_covered), unsafe_allow_html=True)
+    right.markdown(_gap_box(MISSING_INFO_TITLE, answer.missing_info), unsafe_allow_html=True)
     if show_chunks and result.hits:
         numbers = answer.source_numbers()
         cited = {hit.chunk.chunk_id: numbers.get(hit.chunk.chunk_id) for hit in result.hits}

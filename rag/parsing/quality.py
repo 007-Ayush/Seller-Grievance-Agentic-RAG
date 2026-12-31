@@ -8,6 +8,7 @@ parser noticed while reading, the gates judge whether the finished document is f
 from collections import Counter
 from dataclasses import dataclass, field
 
+from rag.constants import REAL
 from rag.parsing.cleaner import CHROME_WORDS
 from rag.parsing.models import ParsedDocument
 from rag.parsing.registry import lookup
@@ -35,7 +36,7 @@ def _title_missing(doc: ParsedDocument) -> bool:
 
 def _requires_last_updated(doc: ParsedDocument) -> bool:
     """Learn guides carry 'Last updated on ...'; the registry exempts the Terms of Use."""
-    return doc.scope == "real" and lookup(doc.source_file)[0].requires_last_updated
+    return doc.scope == REAL and lookup(doc.source_file)[0].requires_last_updated
 
 
 def _chrome_hits(doc: ParsedDocument) -> list[str]:

@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Self
 
+from rag.constants import REAL
 from rag.corpus.dedup import DedupReport, find_duplicates
 from rag.corpus.inventory import MISSING, STALE, CorpusPaths, FileFacts, Inventory, gather
 from rag.corpus.sources import SourceRow, is_placeholder, read_sources
@@ -118,7 +119,7 @@ def _entry(facts: FileFacts, row: SourceRow | None, dupes: dict[str, int]) -> Co
         canonical_name=facts.canonical_filename() or "",
         file=facts.rel,
         scope=scope,
-        local_only=doc.local_only if doc else scope == "real",
+        local_only=doc.local_only if doc else scope == REAL,
         doc_type=ident.doc_type,
         title=ident.title,
         last_updated=doc.last_updated if doc else None,

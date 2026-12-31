@@ -10,6 +10,7 @@ Walmart Marketplace seller policy at all. Questions near a policy topic still ne
 sufficiency check.
 """
 
+from rag.constants import MODES
 from rag.settings import RagSettings
 
 FLOOR_NOTE = (
@@ -37,12 +38,13 @@ def floor_reason(dense_top1: float, floor: float) -> str:
     return f"unrelated: dense {dense_top1:.2f} < {floor:.2f}"
 
 
+def floor_setting(mode: str) -> str:
+    """The settings field holding the floor of `mode` (its environment variable is upper-cased)."""
+    return f"retrieval_floor_dense_{mode}"
+
+
 def floor_for(settings: RagSettings, mode: str) -> float | None:
     """The floor that applies to `mode`, or None (floor off, or a mode without one)."""
-    if not settings.retrieval_floor_enabled:
+    if not settings.retrieval_floor_enabled or mode not in MODES:
         return None
-    if mode == "hybrid":
-        return settings.retrieval_floor_dense_hybrid
-    if mode == "basic":
-        return settings.retrieval_floor_dense_basic
-    return None
+    return getattr(settings, floor_setting(mode))

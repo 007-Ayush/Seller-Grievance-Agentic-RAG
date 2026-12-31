@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from rag.constants import SYNTHETIC
 from rag.corpus.inventory import CorpusPaths, FileFacts, gather
 from rag.parsing.dispatch import parse_file
 from rag.parsing.models import ParsedDocument
@@ -142,7 +143,7 @@ def read_sources(path: Path) -> SourcesTable:
 
 
 def _version_text(doc: ParsedDocument) -> str:
-    if doc.scope == "synthetic":
+    if doc.scope == SYNTHETIC:
         return f"v{doc.version}, effective {doc.effective_date or PLACEHOLDER}"
     date = doc.last_updated or PLACEHOLDER
     extra = f", {doc.version_label}" if doc.version_label and doc.version_label != date else ""
@@ -151,7 +152,7 @@ def _version_text(doc: ParsedDocument) -> str:
 
 def skeleton_row(name: str, doc: ParsedDocument) -> SourceRow:
     """A row to be completed by hand. Synthetic files have no origin, so URL/terms are n/a."""
-    synthetic = doc.scope == "synthetic"
+    synthetic = doc.scope == SYNTHETIC
     return SourceRow(
         file=f"`{name}`",
         title=doc.title,

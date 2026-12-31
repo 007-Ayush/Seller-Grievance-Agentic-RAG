@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import rag.pipeline as pipeline
+import rag.retrieval.search as search
 from eval.calibrate_gate import auc
 from rag.gate import check, decide
 from rag.generation import FakeLLM
@@ -58,7 +58,7 @@ def test_a_gated_question_never_reaches_the_llm(
     reply = '{"claims": [], "not_covered": [], "missing_info": []}'
     llm = FakeLLM([reply])
     monkeypatch.setattr(
-        pipeline, "search_with_signals", lambda *args, **kwargs: (list(HITS), signals)
+        search, "search_with_signals", lambda *args, **kwargs: (list(HITS), signals)
     )
     resources = AskResources(provider=None, index=Index(), llm=llm)
 

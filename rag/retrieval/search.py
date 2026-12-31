@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from rag.chunking.models import Chunk
+from rag.constants import ALL, BASIC, BM25, DENSE, EXPAND_MODES, HYBRID, REAL, SCOPES
 from rag.embedding.base import EmbeddingProvider
 from rag.floor import BelowFloor
 from rag.retrieval.hit import Hit
@@ -30,14 +31,13 @@ from rag.retrieval.siblings import expand_siblings
 from rag.retrieval.signals import RetrievalSignals, compute_signals
 from rag.settings import RagSettings
 
+# The values of `rag.constants.RETRIEVAL_MODES`.
 Mode = Literal["dense", "bm25", "hybrid", "basic"]
-SCOPES = ("real", "synthetic", "all")
-EXPAND_MODES = ("procedural", "always", "off")
 
 
 @dataclass(frozen=True)
 class SearchFilter:
-    scope: str = "real"
+    scope: str = REAL
     doc_type: str | None = None
 
     def __post_init__(self) -> None:
@@ -45,7 +45,7 @@ class SearchFilter:
             raise ValueError(f"scope must be one of {SCOPES}, got {self.scope!r}")
 
     def allows(self, chunk: Chunk) -> bool:
-        if self.scope != "all" and chunk.scope != self.scope:
+        if self.scope != ALL and chunk.scope != self.scope:
             return False
         return self.doc_type is None or chunk.doc_type == self.doc_type
 
@@ -61,7 +61,7 @@ def dense_search(
     """Top `n` chunks of `collection` by cosine similarity (Qdrant filters by payload)."""
     _, models = qdrant_modules()
     conditions = []
-    if flt.scope != "all":
+    if flt.scope != ALL:
         conditions.append(
             models.FieldCondition(key="scope", match=models.MatchValue(value=flt.scope))
         )
@@ -77,7 +77,7 @@ def dense_search(
         with_payload=True,
     )
     return [
-        Hit(Chunk.from_dict(point.payload), float(point.score), rank, "dense")
+        Hit(Chunk.from_dict(point.payload), float(point.score), rank, DENSE)
         for rank, point in enumerate(response.points, start=1)
     ]
 
@@ -93,7 +93,7 @@ def bm25_search(index: Index, query: str, flt: SearchFilter, n: int) -> list[Hit
         if scores[i] <= 0 or len(hits) == n:
             break
         if flt.allows(index.chunks[i]):
-            hits.append(Hit(index.chunks[i], scores[i], len(hits) + 1, "bm25"))
+            hits.append(Hit(index.chunks[i], scores[i], len(hits) + 1, BM25))
     return hits
 
 
@@ -107,7 +107,7 @@ def rrf_fuse(rankings: Sequence[Sequence[Hit]], k: int = 60) -> list[Hit]:
             scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + position)
             chunks.setdefault(chunk_id, hit.chunk)
     ordered = sorted(scores, key=lambda chunk_id: (-scores[chunk_id], chunk_id))
-    return [Hit(chunks[cid], scores[cid], rank, "hybrid") for rank, cid in enumerate(ordered, 1)]
+    return [Hit(chunks[cid], scores[cid], rank, HYBRID) for rank, cid in enumerate(ordered, 1)]
 
 
 def weigh(hits: Sequence[Hit]) -> list[Hit]:
@@ -269,7 +269,7 @@ def search_with_signals(
     query: str,
     settings: RagSettings,
     *,
-    mode: Mode = "hybrid",
+    mode: Mode = HYBRID,
     flt: SearchFilter | None = None,
     top_k: int = 5,
     expand: str | None = None,
@@ -286,7 +286,7 @@ def search_with_signals(
     `floor` (hybrid and basic) raises `BelowFloor` for a question unrelated to every document.
     """
     flt = flt or SearchFilter()
-    if mode == "hybrid":
+    if mode == HYBRID:
         return hybrid_search_with_signals(
             index,
             provider,
@@ -301,12 +301,72 @@ def search_with_signals(
             notes,
             floor,
         )
-    if mode == "basic":
+    if mode == BASIC:
         return basic_search(index, provider, query, flt, top_k, floor), None
-    if mode == "dense":
+    if mode == DENSE:
         dense = dense_search(index, provider, query, flt, settings.dense_top_n)
         return finalise(dense, top_k), None
     return finalise(bm25_search(index, query, flt, settings.bm25_top_n), top_k), None
+
+
+@dataclass(frozen=True)
+class SearchOutcome:
+    """What `search_chunks` found: the hits (empty when blocked), signals, notes, the floor stop."""
+
+    hits: list[Hit]
+    signals: RetrievalSignals | None  # hybrid only (None when blocked)
+    notes: list[str]  # warnings from the search, e.g. 'rerank unavailable: ...'
+    blocked: BelowFloor | None = None  # set when the relevance floor stopped the search
+
+
+def search_chunks(
+    index: Index,
+    provider: EmbeddingProvider,
+    query: str,
+    settings: RagSettings,
+    *,
+    mode: Mode,
+    flt: SearchFilter,
+    top_k: int,
+    expand: str | None = None,
+    procedural: bool = False,
+    question: str | None = None,
+    reranker: Reranker | None = None,
+    floor: float | None = None,
+) -> SearchOutcome:
+    """The one retrieval call shared by `rag.pipeline.retrieve` and `python -m rag.search`.
+
+    `query` is the search text (already normalised for the mode, see `rag.retrieval.query`) and
+    `question` the seller's own wording (what the reranker reads). `mode` is any of
+    `rag.constants.RETRIEVAL_MODES`; `flt` the scope / doc_type filter; `expand` and `procedural`
+    drive hybrid step expansion; `reranker` (hybrid only) re-orders the candidates; `floor` is the
+    dense-similarity floor of the mode (`rag.floor.floor_for`, None for no floor).
+
+    A question below the floor is not an error: the outcome has no hits and `blocked` set to the
+    `BelowFloor` (its message is the reason). Other failures (`IndexProblem`,
+    `EmbeddingUnavailable`, ...) propagate; the caller decides how to report them. The caller
+    also owns the index and provider and closes them.
+    """
+    notes: list[str] = []
+    try:
+        hits, signals = search_with_signals(
+            index,
+            provider,
+            query,
+            settings,
+            mode=mode,
+            flt=flt,
+            top_k=top_k,
+            expand=expand,
+            procedural=procedural,
+            question=question,
+            reranker=reranker,
+            notes=notes,
+            floor=floor,
+        )
+    except BelowFloor as exc:
+        return SearchOutcome([], None, notes, exc)
+    return SearchOutcome(list(hits), signals, notes)
 
 
 def search(
@@ -315,7 +375,7 @@ def search(
     query: str,
     settings: RagSettings,
     *,
-    mode: Mode = "hybrid",
+    mode: Mode = HYBRID,
     flt: SearchFilter | None = None,
     top_k: int = 5,
     expand: str | None = None,

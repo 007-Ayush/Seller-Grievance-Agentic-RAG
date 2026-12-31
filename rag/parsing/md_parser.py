@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from rag.constants import REAL, SYNTHETIC
 from rag.parsing.clause_refs import HeadingRefs
 from rag.parsing.files import file_sha256
 from rag.parsing.frontmatter import FrontMatterError, split_front_matter
@@ -282,7 +283,7 @@ def parse_markdown(path: str | Path) -> ParsedDocument:
         date_confirmed=effective is not None,
         tables=builder.tables,
         source_sha256=file_sha256(path),
-        scope="synthetic" if synthetic else "real",
+        scope=SYNTHETIC if synthetic else REAL,
         local_only=not synthetic,
         doc_family=str(fields.get("doc_family") or derive_family(doc_id)),
         version=version,

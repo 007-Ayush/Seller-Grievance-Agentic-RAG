@@ -11,22 +11,23 @@ with a message that is safe to show to the user as is.
 
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from typing import Any
 
+from rag.constants import DEFAULT_K, HYBRID, MODES, REAL
 from rag.embedding import EmbeddingUnavailable, get_embedding_provider
-from rag.floor import FLOOR_NOTE, BelowFloor, floor_for
+from rag.floor import FLOOR_NOTE, floor_for
 from rag.gate import NOT_COVERED_NOTE, GateDecision, check
 from rag.generation import LLMUnavailable, get_llm
 from rag.generation.answer import Answer, answer_case_stream, build_context
 from rag.retrieval.index import IndexProblem, load_index
 from rag.retrieval.query import NormalizedQuery, is_procedural, query_for_mode
 from rag.retrieval.rerank import get_reranker
-from rag.retrieval.search import Hit, SearchFilter, expansion_plan, search_with_signals
+from rag.retrieval.search import Hit, SearchFilter, expansion_plan, search_chunks
 from rag.retrieval.signals import RetrievalSignals
 from rag.settings import RagSettings, get_settings
 
 BANNER = "Decision support only. Check the cited sources."
-DEFAULT_K = {"basic": 5, "hybrid": 8}
 _FRIENDLY_ERRORS = (
     IndexProblem,
     EmbeddingUnavailable,
@@ -40,9 +41,31 @@ class AskError(RuntimeError):
     """A problem the user can act on; `str(error)` is the message to display."""
 
 
+def validate_mode(mode: str) -> None:
+    """Raise `AskError` unless `mode` is one of `rag.constants.MODES` (basic, hybrid)."""
+    if mode not in MODES:
+        raise AskError(f"unknown mode {mode!r}; use one of {', '.join(MODES)}")
+
+
 def expansion_note(expansion: str) -> str | None:
     """Text for the UI and CLI when step expansion was skipped for a non-how-to question."""
     return "expansion: skipped (not a how-to question)" if expansion == "skipped" else None
+
+
+class _ExpansionInfo:
+    """`expansion_note` and `expanded_count` for a result that has `expansion` and `hits`."""
+
+    expansion: str
+    hits: list[Hit]
+
+    @property
+    def expansion_note(self) -> str | None:
+        return expansion_note(self.expansion)
+
+    @property
+    def expanded_count(self) -> int:
+        """How many of the hits are neighbouring steps added by sibling expansion."""
+        return sum(hit.expanded for hit in self.hits)
 
 
 @dataclass(frozen=True)
@@ -54,7 +77,7 @@ class Usage:
 
 
 @dataclass
-class AskResult:
+class AskResult(_ExpansionInfo):
     mode: str
     model: str
     scope: str
@@ -76,10 +99,6 @@ class AskResult:
     abstained_by_model: bool = False
 
     @property
-    def expansion_note(self) -> str | None:
-        return expansion_note(self.expansion)
-
-    @property
     def interpretations(self) -> list[str]:
         """How the seller's wording was read (synonym-rule notes); empty when nothing applied."""
         return self.query.interpretations if self.query else []
@@ -88,14 +107,9 @@ class AskResult:
     def added_terms(self) -> list[str]:
         return self.query.added_terms if self.query else []
 
-    @property
-    def expanded_count(self) -> int:
-        """How many of the hits are neighbouring steps added by sibling expansion."""
-        return sum(hit.expanded for hit in self.hits)
-
 
 @dataclass(frozen=True)
-class Retrieved:
+class Retrieved(_ExpansionInfo):
     """The payload of the 'retrieved' event: what was found, and how the question was searched."""
 
     hits: list[Hit]
@@ -104,14 +118,6 @@ class Retrieved:
     signals: RetrievalSignals | None = None  # hybrid only
     gate: GateDecision | None = None  # hybrid with the gate on: what it decided
     warnings: list[str] = field(default_factory=list)  # e.g. 'rerank unavailable: ...'
-
-    @property
-    def expansion_note(self) -> str | None:
-        return expansion_note(self.expansion)
-
-    @property
-    def expanded_count(self) -> int:
-        return sum(hit.expanded for hit in self.hits)
 
 
 @dataclass
@@ -163,9 +169,9 @@ def retrieve(
     resources: AskResources,
     settings: RagSettings,
     *,
-    mode: str = "hybrid",
+    mode: str = HYBRID,
     k: int | None = None,
-    scope: str = "real",
+    scope: str = REAL,
     expand: str | None = None,
     synonyms: bool | None = None,
 ) -> Retrieval:
@@ -175,17 +181,15 @@ def retrieve(
     A question below the relevance floor of the mode (basic and hybrid, `rag.floor`) returns no
     hits and `floor_blocked=True`.
     """
-    if mode not in DEFAULT_K:
-        raise AskError(f"unknown mode {mode!r}; use one of {', '.join(DEFAULT_K)}")
+    validate_mode(mode)
     top_k = k or DEFAULT_K[mode]
     use_synonyms = settings.query_synonyms if synonyms is None else synonyms
     query = query_for_mode(case_text, mode, use_synonyms)
     procedural = is_procedural(case_text)
-    notes: list[str] = []
-    use_reranker = mode == "hybrid" and settings.rerank_enabled and resources.reranker is not None
+    use_reranker = mode == HYBRID and settings.rerank_enabled and resources.reranker is not None
     try:
-        expansion = expansion_plan(settings, expand, procedural) if mode == "hybrid" else "off"
-        hits, signals = search_with_signals(
+        expansion = expansion_plan(settings, expand, procedural) if mode == HYBRID else "off"
+        found = search_chunks(
             resources.index,
             resources.provider,
             query.search_text,
@@ -197,24 +201,39 @@ def retrieve(
             procedural=procedural,
             question=case_text,
             reranker=resources.reranker if use_reranker else None,
-            notes=notes,
             floor=floor_for(settings, mode),
         )
-    except BelowFloor as exc:
-        return Retrieval([], query, "off", procedural, top_k, None, notes, True, str(exc))
     except _FRIENDLY_ERRORS as exc:
         raise AskError(str(exc)) from exc
     finally:
         resources.index.close()
-    return Retrieval(list(hits), query, expansion, procedural, top_k, signals, notes)
+    if found.blocked:
+        reason = str(found.blocked)
+        return Retrieval([], query, "off", procedural, top_k, None, found.notes, True, reason)
+    return Retrieval(found.hits, query, expansion, procedural, top_k, found.signals, found.notes)
+
+
+def _ask_result(
+    found: Retrieval, answer: Answer, *, mode: str, scope: str, model: str, **extra: Any
+) -> AskResult:
+    """An `AskResult` for a retrieval: the fields every path shares; `extra` adds or overrides."""
+    shared: dict[str, Any] = {
+        "hits": found.hits,
+        "query": found.query,
+        "expansion": found.expansion,
+        "warnings": list(found.warnings),
+    }
+    return AskResult(
+        mode=mode, model=model, scope=scope, k=found.top_k, answer=answer, **(shared | extra)
+    )
 
 
 def run_ask_stream(
     case_text: str,
     *,
-    mode: str = "hybrid",
+    mode: str = HYBRID,
     k: int | None = None,
-    scope: str = "real",
+    scope: str = REAL,
     model: str | None = None,
     settings: RagSettings | None = None,
     resources: AskResources | None = None,
@@ -241,8 +260,7 @@ def run_ask_stream(
     Embedded Qdrant is only needed for retrieval, so its client is closed before the LLM is
     called; a caller that shares it may hold a lock for the first event only.
     """
-    if mode not in DEFAULT_K:
-        raise AskError(f"unknown mode {mode!r}; use one of {', '.join(DEFAULT_K)}")
+    validate_mode(mode)
     settings = settings or get_settings()
     owned = resources is None
     opened: AskResources | None = None
@@ -260,55 +278,33 @@ def run_ask_stream(
             synonyms=synonyms,
         )
         hits, query, expansion = found.hits, found.query, found.expansion
-        procedural, top_k = found.procedural, found.top_k
+        procedural = found.procedural
         model_name = model or settings.llm_model_main
+        build = partial(_ask_result, found, mode=mode, scope=scope)
         decision = check(found.signals, settings, mode=mode, enabled=gate) if hits else None
         if found.floor_blocked:
             yield ("blocked", found.floor_reason)
-            result = AskResult(
-                mode,
-                model_name,
-                scope,
-                top_k,
-                [],
+            result = build(
                 Answer(not_covered=[FLOOR_NOTE], model=model_name),
-                warnings=list(found.warnings),
-                query=query,
+                model=model_name,
                 floor_blocked=True,
                 floor_reason=found.floor_reason,
             )
         elif not hits:
             note = f"No relevant sources found ({mode}, scope {scope}); no answer given."
-            result = AskResult(
-                mode,
-                model_name,
-                scope,
-                top_k,
-                [],
-                Answer(),
-                warnings=[note, *found.warnings],
-                query=query,
-                expansion=expansion,
-            )
+            result = build(Answer(), model=model_name, warnings=[note, *found.warnings])
         else:
             yield (
                 "retrieved",
                 Retrieved(hits, query, expansion, found.signals, decision, found.warnings),
             )
         if decision and decision.abstain:  # weak evidence: say so, and do not call the LLM
-            result = AskResult(
-                mode,
-                model_name,
-                scope,
-                top_k,
-                hits,
+            result = build(
                 Answer(not_covered=[NOT_COVERED_NOTE], model=model_name),
-                query=query,
-                expansion=expansion,
+                model=model_name,
                 signals=found.signals,
                 gated=True,
                 gate_reason=decision.reason,
-                warnings=list(found.warnings),
             )
         elif hits:
             answer = Answer()
@@ -330,19 +326,12 @@ def run_ask_stream(
             usage = Usage(
                 answer.prompt_tokens, answer.completion_tokens, answer.latency_s, answer.cached
             )
-            result = AskResult(
-                mode,
-                answer.model or model_name,
-                scope,
-                top_k,
-                hits,
+            result = build(
                 answer,
-                usage,
-                query=query,
+                model=answer.model or model_name,
+                usage=usage,
                 procedure_first=procedural and any(hit.in_procedure for hit in hits),
-                expansion=expansion,
                 signals=found.signals,
-                warnings=list(found.warnings),
                 abstained_by_model=answer.sufficiency == "no" and settings.sufficiency_abstain,
             )
     except _FRIENDLY_ERRORS as exc:
@@ -356,9 +345,9 @@ def run_ask_stream(
 def run_ask(
     case_text: str,
     *,
-    mode: str = "hybrid",
+    mode: str = HYBRID,
     k: int | None = None,
-    scope: str = "real",
+    scope: str = REAL,
     model: str | None = None,
     settings: RagSettings | None = None,
     resources: AskResources | None = None,

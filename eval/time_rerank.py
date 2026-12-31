@@ -10,8 +10,10 @@ import sys
 import time
 from statistics import mean, median
 
-from eval.golden import load_golden
-from rag.pipeline import AskError, open_resources, retrieve
+from eval.golden import DEV, HOLDOUT2, SPLITS, load_golden
+from rag.cli_common import error_exit, open_or_report
+from rag.constants import HYBRID
+from rag.pipeline import retrieve
 from rag.retrieval.rerank import LocalCrossEncoder
 from rag.settings import get_settings
 
@@ -23,15 +25,15 @@ def _ms(values: list[float]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m eval.time_rerank", description=__doc__)
     parser.add_argument("--model", default=None, help="default RERANK_MODEL")
-    parser.add_argument("--split", choices=["dev", "test", "holdout"], default="dev")
+    # `holdout2` has never been offered here (the one-shot final split is not for timing runs)
+    splits = [split for split in SPLITS if split != HOLDOUT2]
+    parser.add_argument("--split", choices=splits, default=DEV)
     args = parser.parse_args(argv)
     settings = get_settings()
     model = args.model or settings.rerank_model
     questions = [c.question for c in load_golden() if c.split == args.split]
-    try:
-        resources = open_resources(settings)
-    except AskError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    resources = open_or_report(settings)
+    if resources is None:
         return 1
     try:
         started = time.perf_counter()
@@ -45,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         for question in questions:
             for label, config in (("off", off), ("on", on)):
                 started = time.perf_counter()
-                found = retrieve(question, resources, config, mode="hybrid")
+                found = retrieve(question, resources, config, mode=HYBRID)
                 timings[label].append(time.perf_counter() - started)
                 if found.warnings:
                     print(f"warning: {found.warnings[0]}", file=sys.stderr)
@@ -56,8 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         cost = (mean(timings["on"]) - mean(timings["off"])) * 1000
         print(f"  rerank cost per query: {cost:.0f} ms")
     except Exception as exc:  # a failed model download is reported, not a traceback
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return error_exit(exc)
     finally:
         resources.close()
     return 0

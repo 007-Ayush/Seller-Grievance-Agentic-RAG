@@ -34,10 +34,10 @@ from demo.components import (  # noqa: E402
     sources_html,
 )
 from demo.examples import example_choices, example_label  # noqa: E402
+from rag.constants import DEFAULT_K, DOC_SCOPES  # noqa: E402
 from rag.generation.partial import progress  # noqa: E402
 from rag.pipeline import (  # noqa: E402
     BANNER,
-    DEFAULT_K,
     AskError,
     AskResources,
     AskResult,
@@ -183,7 +183,7 @@ def sidebar() -> Options:
     mode = side.radio("Mode", list(MODE_LABELS), index=1, format_func=MODE_LABELS.get)
     side.button("Agentic (Version C) - coming in Step 5", disabled=True)
     compare = side.checkbox("Compare basic vs hybrid side by side")
-    scope = side.selectbox("Scope", ["real", "synthetic"])
+    scope = side.selectbox("Scope", list(DOC_SCOPES))
     side.caption("Real and synthetic documents are never mixed in one search.")
     modes = list(MODE_LABELS) if compare else [mode]
     label = "Chunks k ({})" if compare else "Chunks (k)"

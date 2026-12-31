@@ -15,6 +15,7 @@ from collections import Counter
 from rag.chunking import ChunkConfig, chunk_corpus_report
 from rag.chunking.fixed import chunk_corpus_fixed
 from rag.chunking.models import Chunk
+from rag.constants import ALL, DOC_SCOPES, SCOPES
 from rag.embedding import EmbeddingUnavailable, get_embedding_provider
 from rag.retrieval.index import (
     IndexProblem,
@@ -27,7 +28,7 @@ from rag.settings import get_settings
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rag.ingest", description=__doc__)
-    parser.add_argument("--scope", choices=["real", "synthetic", "all"], default="all")
+    parser.add_argument("--scope", choices=SCOPES, default=ALL)
     parser.add_argument(
         "--rebuild", action="store_true", help="ignore the chunk cache and re-chunk everything"
     )
@@ -39,7 +40,7 @@ def _progress(done: int, total: int) -> None:
 
 
 def _summary(chunks: list[Chunk], doc_count: int, elapsed: float, model: str, dim: int) -> None:
-    per_scope = {scope: [c for c in chunks if c.scope == scope] for scope in ("real", "synthetic")}
+    per_scope = {scope: [c for c in chunks if c.scope == scope] for scope in DOC_SCOPES}
     print(f"\nIndexed {len(chunks)} chunks from {doc_count} documents in {elapsed:.1f}s")
     print(f"  model {model} (dim {dim})")
     print(f"  {'scope':<10}{'docs':>6}{'chunks':>8}{'boilerplate':>13}")
@@ -56,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require_dependencies()
         report = chunk_corpus_report(
-            config, scope=None if args.scope == "all" else args.scope, force=args.rebuild
+            config, scope=None if args.scope == ALL else args.scope, force=args.rebuild
         )
         status = Counter(report.status.values())
         print(f"Chunked {len(report.documents)} documents ({status['cached']} cached)")
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         if not chunks:
             print("error: no chunks to index (run `python -m rag.parsing` first?)", file=sys.stderr)
             return 1
-        scope = None if args.scope == "all" else args.scope
+        scope = None if args.scope == ALL else args.scope
         fixed_chunks = chunk_corpus_fixed(config, scope=scope, force=args.rebuild)
         print(f"Fixed-size chunks: {len(fixed_chunks)}")
         embedder = get_embedding_provider(settings)

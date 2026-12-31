@@ -13,6 +13,7 @@ from rag.chunking.cache import BUILT, CACHED
 from rag.chunking.config import ChunkConfig
 from rag.chunking.corpus import CorpusChunking, chunk_corpus_report
 from rag.chunking.models import CHUNK_KINDS, ChunkedDocument
+from rag.constants import DOC_SCOPES
 
 STATS_COLUMNS = (
     "document",
@@ -115,7 +116,7 @@ def _cmd_anomalies(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     defaults = ChunkConfig()
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--scope", choices=("real", "synthetic"), help="only this corpus scope")
+    common.add_argument("--scope", choices=DOC_SCOPES, help="only this corpus scope")
     common.add_argument("--max-tokens", type=int, default=defaults.max_tokens)
     common.add_argument("--overlap-tokens", type=int, default=defaults.overlap_tokens)
     common.add_argument("--min-tokens", type=int, default=defaults.min_tokens)

@@ -29,11 +29,13 @@ from eval.golden import TUNING_SPLITS, load_golden
 from eval.metrics import ANSWERABLE, percentile
 from eval.probes import Probe, load_probes
 from eval.run import SCOPE
+from rag.cli_common import open_or_report
+from rag.constants import BASIC, HYBRID, MODES
+from rag.floor import floor_setting
 from rag.gate import decide
-from rag.pipeline import AskError, AskResources, open_resources, retrieve
+from rag.pipeline import AskResources, retrieve
 from rag.settings import RagSettings, get_settings
 
-MODES = ("basic", "hybrid")
 BELOW_ANSWERABLE = 0.03  # the floor is at least this far below the lowest answerable value
 ABOVE_UNRELATED = 0.02  # ... and, when possible, this far above the highest unrelated probe
 GROUP_NAMES = ("answerable", "unrelated", "adjacent")
@@ -99,10 +101,10 @@ def measure(
     for number, (item_id, group, text) in enumerate(questions, start=1):
         print(f"[{mode}] {number}/{len(questions)} {item_id}", file=sys.stderr)
         got = retrieve(text, resources, settings, mode=mode, scope=SCOPE)
-        if mode == "hybrid" and got.signals is not None:
+        if mode == HYBRID and got.signals is not None:
             gate = decide(got.signals, settings).abstain
             readings.append(Reading(item_id, group, text, got.signals.dense_top1, gate))
-        elif mode == "basic":
+        elif mode == BASIC:
             readings.append(Reading(item_id, group, text, got.hits[0].score if got.hits else 0.0))
     return readings
 
@@ -136,7 +138,7 @@ def print_floor(mode: str, title: str, floor: float, readings: Sequence[Reading]
     for name in ("unrelated", "adjacent"):
         group = [r for r in readings if r.group == name]
         blocked, gate_only, passing = classify(group, floor)
-        extra = f", gate only {len(gate_only)}" if mode == "hybrid" else ""
+        extra = f", gate only {len(gate_only)}" if mode == HYBRID else ""
         print(
             f"    {name} probes (n={len(group)}): floor blocks {len(blocked)}{extra}, "
             f"pass both {len(passing)}"
@@ -153,7 +155,7 @@ def report(mode: str, readings: Sequence[Reading], settings: RagSettings) -> Rec
     if not answerable or not unrelated:
         print(f"  {mode}: nothing to calibrate (needs answerable cases and unrelated probes)")
         return None
-    cap = settings.gate_dense_min if mode == "hybrid" else None
+    cap = settings.gate_dense_min if mode == HYBRID else None
     chosen = recommend(unrelated, answerable, cap)
     bound = min(answerable) - BELOW_ANSWERABLE
     print(
@@ -169,11 +171,7 @@ def report(mode: str, readings: Sequence[Reading], settings: RagSettings) -> Rec
     if chosen.capped:
         print(f"  note: capped at GATE_DENSE_MIN {settings.gate_dense_min}")
     print_floor(mode, "recommended", chosen.floor, readings)
-    current = (
-        settings.retrieval_floor_dense_hybrid
-        if mode == "hybrid"
-        else settings.retrieval_floor_dense_basic
-    )
+    current = getattr(settings, floor_setting(mode))
     if current != chosen.floor:
         print_floor(mode, "current settings", current, readings)
     return chosen
@@ -193,10 +191,8 @@ def main() -> int:
         f"{sum(p.group == 'unrelated' for p in probes)} unrelated and "
         f"{sum(p.group == 'adjacent' for p in probes)} adjacent probes. Holdout is not read."
     )
-    try:
-        resources = open_resources(settings)
-    except AskError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    resources = open_or_report(settings)
+    if resources is None:
         return 1
     try:
         found = {
@@ -206,10 +202,9 @@ def main() -> int:
         resources.close()
     chosen = {mode: report(mode, found[mode], base) for mode in MODES}
     print("\nSettings (environment variables):")
-    names = {"hybrid": "RETRIEVAL_FLOOR_DENSE_HYBRID", "basic": "RETRIEVAL_FLOOR_DENSE_BASIC"}
     for mode, rec in chosen.items():
         if rec:
-            print(f"  {names[mode]}={rec.floor:.2f}")
+            print(f"  {floor_setting(mode).upper()}={rec.floor:.2f}")
     return 0
 
 

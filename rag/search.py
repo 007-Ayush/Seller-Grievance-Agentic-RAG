@@ -3,87 +3,31 @@
 import argparse
 import sys
 
+from rag.cli_common import (
+    add_expand_flags,
+    add_floor_flag,
+    add_gate_flag,
+    add_rerank_flag,
+    expand_override,
+    settings_for,
+)
+from rag.constants import HYBRID, REAL, RETRIEVAL_MODES, SCOPES
 from rag.embedding import EmbeddingUnavailable, get_embedding_provider
-from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE, BelowFloor, floor_for
+from rag.floor import FLOOR_HINT, FLOOR_NOTE, FLOOR_TITLE, floor_for
 from rag.gate import decide, describe_signals
 from rag.retrieval.index import IndexProblem, load_index
 from rag.retrieval.query import is_procedural, query_for_mode
 from rag.retrieval.rerank import get_reranker
-from rag.retrieval.search import EXPAND_MODES, SCOPES, Hit, SearchFilter, search_with_signals
-from rag.settings import RagSettings, get_settings
+from rag.retrieval.search import Hit, SearchFilter, search_chunks
 
 SNIPPET_CHARS = 200
-
-
-def add_expand_flags(parser: argparse.ArgumentParser) -> None:
-    """`--expand procedural|always|off` and its alias `--no-expand` (shared with rag.ask)."""
-    parser.add_argument(
-        "--expand",
-        choices=EXPAND_MODES,
-        default=None,
-        help="hybrid step expansion: only for how-to questions (default), always, or off",
-    )
-    parser.add_argument("--no-expand", action="store_true", help="same as --expand off")
-
-
-def expand_override(args: argparse.Namespace) -> str | None:
-    """The explicit expansion choice from the flags, or None to use the settings."""
-    return "off" if args.no_expand else args.expand
-
-
-def add_gate_flag(parser: argparse.ArgumentParser) -> None:
-    """`--no-gate` (shared with rag.ask): do not apply the confidence gate (hybrid only)."""
-    parser.add_argument(
-        "--no-gate",
-        action="store_true",
-        help="hybrid: do not apply the confidence gate (abstain when the evidence is weak)",
-    )
-
-
-def add_rerank_flag(parser: argparse.ArgumentParser) -> None:
-    """`--no-rerank` (shared with rag.ask, eval.run): keep the RRF order (hybrid only)."""
-    parser.add_argument(
-        "--no-rerank",
-        action="store_true",
-        help="hybrid: do not rerank with the cross-encoder (keep the RRF order)",
-    )
-
-
-def add_floor_flag(parser: argparse.ArgumentParser) -> None:
-    """`--no-floor` (shared with rag.ask, eval.run): do not apply the relevance floor."""
-    parser.add_argument(
-        "--no-floor",
-        action="store_true",
-        help="basic and hybrid: do not block unrelated questions (hard relevance floor)",
-    )
-
-
-def add_sufficiency_flag(parser: argparse.ArgumentParser) -> None:
-    """`--no-sufficiency` (rag.ask, eval.run): show the model's verdict but keep its claims."""
-    parser.add_argument(
-        "--no-sufficiency",
-        action="store_true",
-        help="prompts with a verdict (answer_v7+): a 'no' is only displayed, claims are kept",
-    )
-
-
-def settings_for(args: argparse.Namespace) -> RagSettings:
-    """The settings with the command-line switches applied (`--no-rerank`, `--no-floor`, ...)."""
-    settings = get_settings()
-    if getattr(args, "no_rerank", False):
-        settings = settings.model_copy(update={"rerank_enabled": False})
-    if getattr(args, "no_floor", False):
-        settings = settings.model_copy(update={"retrieval_floor_enabled": False})
-    if getattr(args, "no_sufficiency", False):
-        settings = settings.model_copy(update={"sufficiency_abstain": False})
-    return settings
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m rag.search", description=__doc__)
     parser.add_argument("query")
-    parser.add_argument("--mode", choices=["dense", "bm25", "hybrid", "basic"], default="hybrid")
-    parser.add_argument("--scope", choices=SCOPES, default="real")
+    parser.add_argument("--mode", choices=RETRIEVAL_MODES, default=HYBRID)
+    parser.add_argument("--scope", choices=SCOPES, default=REAL)
     parser.add_argument("--doc-type", default=None, help="only search documents of this doc_type")
     parser.add_argument("-k", "--top-k", type=int, default=5)
     parser.add_argument("--text", action="store_true", help="print the full chunk text")
@@ -119,16 +63,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = settings_for(args)
     provider = index = None
-    notes: list[str] = []
-    blocked: BelowFloor | None = None
     try:
         provider = get_embedding_provider(settings)
         index = load_index(settings, expected_model=provider.model_name)
         flt = SearchFilter(scope=args.scope, doc_type=args.doc_type)
         synonyms = settings.query_synonyms and not args.no_synonyms
         query = query_for_mode(args.query, args.mode, synonyms)
-        use_rerank = args.mode == "hybrid" and settings.rerank_enabled
-        hits, signals = search_with_signals(
+        use_rerank = args.mode == HYBRID and settings.rerank_enabled
+        found = search_chunks(
             index,
             provider,
             query.search_text,
@@ -140,11 +82,8 @@ def main(argv: list[str] | None = None) -> int:
             procedural=is_procedural(args.query),
             question=args.query,
             reranker=get_reranker(settings) if use_rerank else None,
-            notes=notes,
             floor=floor_for(settings, args.mode),
         )
-    except BelowFloor as exc:
-        blocked, hits, signals = exc, [], None
     except (IndexProblem, EmbeddingUnavailable, NotImplementedError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -153,8 +92,9 @@ def main(argv: list[str] | None = None) -> int:
             index.close()
         if provider is not None:
             provider.close()
-    if blocked:
-        print(f"{FLOOR_TITLE} ({args.mode}, scope {args.scope}): {blocked}")
+    hits, signals, notes = found.hits, found.signals, found.notes
+    if found.blocked:
+        print(f"{FLOOR_TITLE} ({args.mode}, scope {args.scope}): {found.blocked}")
         print(f"{FLOOR_NOTE} {FLOOR_HINT}")
         return 0
     if not hits:

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from rag.constants import HYBRID
+
 RULES_PATH = Path(__file__).with_name("synonyms.toml")
 MAX_ADDED_WORDS = 12
 _WORD = re.compile(r"[\w-]+")
@@ -123,4 +125,4 @@ def is_procedural(question: str) -> bool:
 
 def query_for_mode(text: str, mode: str, enabled: bool = True) -> NormalizedQuery:
     """The query to search with: normalised for hybrid, untouched for basic (the baseline)."""
-    return normalize_query(text) if enabled and mode == "hybrid" else unchanged(text)
+    return normalize_query(text) if enabled and mode == HYBRID else unchanged(text)

@@ -1,4 +1,4 @@
-"""`python -m eval.backfill_source_text`: add `source_text` to older drafted cases (one-time helper).
+"""`python -m eval.backfill_source_text`: add `source_text` to older drafted cases (one-time).
 
 Cases drafted before the text-overlap metric existed carry only a locator (document + section).
 For each `llm_draft` row without `source_text`, in `eval/golden_local.jsonl` and
@@ -19,6 +19,7 @@ from eval.golden import DRAFTS_PATH, LOCAL_PATH, Case, load_cases, write_cases
 from eval.metrics import matches, tokens
 from eval.scoring import place_of
 from rag.chunking.models import Chunk
+from rag.constants import REAL
 from rag.retrieval.index import IndexProblem, load_index
 from rag.settings import get_settings
 
@@ -81,7 +82,7 @@ def main() -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     try:
-        chunks = [chunk for chunk in index.chunks if chunk.scope == "real"]
+        chunks = [chunk for chunk in index.chunks if chunk.scope == REAL]
         for path in (LOCAL_PATH, DRAFTS_PATH):
             cases = load_cases(path)
             if not cases:

@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import rag.pipeline as pipeline
 import rag.retrieval.search as search
 from eval.calibrate_floor import recommend
 from eval.probes import load_probes
@@ -27,7 +26,7 @@ FLOORS = RagSettings(
 
 
 def test_search_raises_below_the_floor_in_hybrid_and_basic(
-    index: Index, settings: RagSettings, monkeypatch: pytest.MonkeyPatch
+    index: Index, settings: RagSettings, monkeypatch: pytest.MonkeyPatch  # noqa: F811 (fixture)
 ) -> None:
     flt = SearchFilter("real")
     hits, signals = search_with_signals(index, FakeProvider(), QUERY, settings, flt=flt)
@@ -66,7 +65,7 @@ def test_a_blocked_question_has_no_sources_and_never_reaches_the_llm(
         return list(HITS), None
 
     llm = FakeLLM(['{"claims": [], "not_covered": [], "missing_info": []}'])
-    monkeypatch.setattr(pipeline, "search_with_signals", fake_search)
+    monkeypatch.setattr(search, "search_with_signals", fake_search)
     resources = AskResources(provider=None, index=Quiet(), llm=llm)
 
     case = "a recipe for pancakes"

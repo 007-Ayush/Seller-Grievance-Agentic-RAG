@@ -8,6 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from rag.constants import REAL, SYNTHETIC
 from rag.corpus.dedup import find_duplicates
 from rag.corpus.inventory import (
     MISSING,
@@ -106,7 +107,7 @@ def _identity_findings(facts: FileFacts) -> list[Finding]:
         out.append(_error("scope-mismatch", rel, message))
     if facts.front_matter_error:
         out.append(_error("front-matter", rel, facts.front_matter_error))
-    if facts.suffix == ".md" and "synthetic" in (facts.declared_scope, facts.folder):
+    if facts.suffix == ".md" and SYNTHETIC in (facts.declared_scope, facts.folder):
         if gaps := _front_matter_gaps(facts):
             out.append(_error("front-matter-fields", rel, f"missing: {', '.join(gaps)}"))
     elif facts.registry is None:
@@ -124,7 +125,7 @@ def _naming_findings(facts: FileFacts) -> list[Finding]:
 def _sources_findings(facts: FileFacts, row: SourceRow | None) -> list[Finding]:
     if row is None:
         return [_error("sources-row-missing", facts.rel, "no row in SOURCES.md")]
-    if facts.declared_scope == "synthetic":
+    if facts.declared_scope == SYNTHETIC:
         return []  # fictional documents have no origin to record
     out = []
     if is_placeholder(row.source_url):
@@ -149,7 +150,7 @@ def _file_findings(facts: FileFacts, row: SourceRow | None) -> list[Finding]:
     if not _date_confirmed(facts):
         out.append(_warn("date-unconfirmed", facts.rel, "date is inferred, not printed"))
     doc = facts.cached
-    if doc is not None and doc.scope == "real" and not doc.local_only:
+    if doc is not None and doc.scope == REAL and not doc.local_only:
         out.append(_error("local-only-violation", facts.rel, "real document is not local_only"))
     return out
 

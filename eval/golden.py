@@ -13,15 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from eval.metrics import Locator
-
 EVAL_DIR = Path(__file__).parent
 GOLDEN_PATH = EVAL_DIR / "golden.jsonl"
 LOCAL_PATH = EVAL_DIR / "golden_local.jsonl"
 DRAFTS_PATH = EVAL_DIR / "drafts.jsonl"
 RESULTS_DIR = EVAL_DIR / "results"
 
-OUTCOMES = ("answer", "partial", "abstain", "human")
+ANSWER, PARTIAL, ABSTAIN, HUMAN = "answer", "partial", "abstain", "human"
+OUTCOMES = (ANSWER, PARTIAL, ABSTAIN, HUMAN)
 ISSUE_TYPES = (
     "suspension_termination",
     "appeal",
@@ -32,12 +31,14 @@ ISSUE_TYPES = (
     "other",
 )
 SOURCES = ("seed", "llm_draft")
-SPLITS = ("dev", "test", "holdout", "holdout2")
+DEV, TEST, HOLDOUT, HOLDOUT2 = "dev", "test", "holdout", "holdout2"
+SPLITS = (DEV, TEST, HOLDOUT, HOLDOUT2)
 # dev: tune on it. test: contaminated by earlier peeking, informational only. holdout: generated
 # after the gate rule was frozen; read once for the final check, then relabelled (so its first-run
 # numbers are not comparable to later runs). holdout2: generated after that, never evaluated until
 # the one final run. `--split all` = dev + test only; the calibration tools refuse both holdouts.
-TUNING_SPLITS = ("dev", "test")
+TUNING_SPLITS = (DEV, TEST)
+SPLIT_ALL = "all"  # a command-line choice only (never a case's split): every tuning split
 MAX_TEXT_CHARS = 300  # a question or a note longer than this is probably pasted policy text
 
 # Document-id keywords -> issue type, for labelling drafts (a reviewer can correct the file).
@@ -61,12 +62,23 @@ def split_for(case_id: str) -> str:
     Deterministic across runs and machines (Python's own `hash()` is randomised), so a case never
     moves between halves.
     """
-    return "dev" if sum(case_id.encode("utf-8")) % 2 == 0 else "test"
+    return DEV if sum(case_id.encode("utf-8")) % 2 == 0 else TEST
 
 
 def guess_issue_type(doc_id: str) -> str:
     lowered = doc_id.lower()
     return next((kind for key, kind in _ISSUE_KEYWORDS if key in lowered), "other")
+
+
+@dataclass(frozen=True)
+class Locator:
+    """Where an answer should come from: a document substring and, optionally, a section one.
+
+    Titles and headings only, never policy text (see `eval.metrics` for how it is matched).
+    """
+
+    doc: str
+    section: str | None = None
 
 
 @dataclass
@@ -79,7 +91,7 @@ class Case:
     must_not_cite: list[Locator] = field(default_factory=list)
     notes: str = ""
     source: str = "seed"
-    split: str = "dev"
+    split: str = DEV
     reviewed: bool = False
     source_chunk_id: str | None = None  # drafts only: lets the reviewer see the source chunk
     # llm_draft cases only: the chunk the question was drafted from (real text, so the file that

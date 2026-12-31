@@ -6,7 +6,7 @@ import json
 import pytest
 
 import rag.ask as ask
-import rag.pipeline as pipeline
+import rag.retrieval.search as search
 from rag.generation import FakeLLM
 from rag.generation.answer import (
     ANSWER_SCHEMA,
@@ -69,7 +69,7 @@ def test_a_model_abstention_is_reported_apart_from_the_floor_and_the_gate(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(pipeline, "search_with_signals", lambda *args, **kwargs: (list(HITS), None))
+    monkeypatch.setattr(search, "search_with_signals", lambda *args, **kwargs: (list(HITS), None))
     settings = RagSettings(gate_enabled=False, prompt_version="answer_v7")
     llm = FakeLLM([v7_reply("no", [CLAIM])])
     resources = AskResources(provider=None, index=Index(), llm=llm)

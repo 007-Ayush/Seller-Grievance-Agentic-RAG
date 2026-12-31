@@ -28,13 +28,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import median
 
-from eval.golden import TUNING_SPLITS, Case, load_golden
+from eval.golden import DEV, HOLDOUT, SPLIT_ALL, TEST, TUNING_SPLITS, Case, load_golden
 from eval.metrics import ABSTAIN_LIKE, ANSWERABLE
 from eval.run import SCOPE
+from rag.cli_common import add_rerank_flag, error_exit, settings_for
+from rag.constants import HYBRID
 from rag.gate import decide
 from rag.pipeline import AskError, open_resources, retrieve
 from rag.retrieval.signals import RetrievalSignals
-from rag.search import add_rerank_flag, settings_for
 from rag.settings import RagSettings
 
 SIGNALS = (
@@ -228,7 +229,7 @@ def collect(cases: Sequence[Case], settings: RagSettings) -> list[Scored]:
         found = []
         for number, case in enumerate(cases, start=1):
             print(f"[{number}/{len(cases)}] {case.id}", file=sys.stderr)
-            got = retrieve(case.question, resources, settings, mode="hybrid", scope=SCOPE)
+            got = retrieve(case.question, resources, settings, mode=HYBRID, scope=SCOPE)
             for note in got.warnings:
                 print(f"warning: {note}", file=sys.stderr)
             if got.signals is not None:
@@ -240,7 +241,7 @@ def collect(cases: Sequence[Case], settings: RagSettings) -> list[Scored]:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m eval.calibrate_gate", description=__doc__)
-    parser.add_argument("--split", choices=["dev", "all", "test", "holdout"], default="dev")
+    parser.add_argument("--split", choices=[DEV, SPLIT_ALL, TEST, HOLDOUT], default=DEV)
     add_rerank_flag(parser)
     return parser
 
@@ -250,8 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     # the gate is calibrated on the raw signals of every case: the relevance floor (which comes
     # before the gate and would hide the signals of a blocked case) is always off here
     settings = settings_for(args).model_copy(update={"retrieval_floor_enabled": False})
-    proposing = args.split in ("dev", "all")
-    wanted = TUNING_SPLITS if args.split == "all" else (args.split,)
+    proposing = args.split in (DEV, SPLIT_ALL)
+    wanted = TUNING_SPLITS if args.split == SPLIT_ALL else (args.split,)
     cases = [
         c
         for c in load_golden()
@@ -260,9 +261,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rows = collect(cases, settings)
     except AskError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if args.split == "all":
+        return error_exit(exc)
+    if args.split == SPLIT_ALL:
         print("!!! --split all includes the contaminated TEST split: only the conservative bound")
         print("!!! (below the lowest answerable value) is derived from it, nothing is optimised.")
     model = settings.rerank_model if settings.rerank_enabled else "-"

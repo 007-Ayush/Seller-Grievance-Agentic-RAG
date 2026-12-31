@@ -14,6 +14,8 @@ watch `gate_false_abstain_rate` in the evaluation.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from rag.constants import HYBRID
+from rag.messages import WEAK_EVIDENCE
 from rag.retrieval.hit import Hit
 from rag.retrieval.signals import RetrievalSignals
 from rag.settings import RagSettings
@@ -56,7 +58,7 @@ def decide(signals: RetrievalSignals | None, settings: RagSettings) -> GateDecis
         reasons.append(f"dense {signals.dense_top1:.2f} < {settings.gate_dense_min:.2f}")
     if signals.idf_coverage < settings.gate_coverage_min:
         reasons.append(f"coverage {signals.idf_coverage:.2f} < {settings.gate_coverage_min:.2f}")
-    reason = "weak evidence: " + ", ".join(reasons) if reasons else ""
+    reason = f"{WEAK_EVIDENCE}: " + ", ".join(reasons) if reasons else ""
     return GateDecision(bool(reasons), reason, signals)
 
 
@@ -72,6 +74,6 @@ def check(
     `enabled` (a per-call override such as `--no-gate`) wins over `settings.gate_enabled`.
     """
     active = settings.gate_enabled if enabled is None else enabled
-    if mode != "hybrid" or not active:
+    if mode != HYBRID or not active:
         return None
     return decide(signals, settings)

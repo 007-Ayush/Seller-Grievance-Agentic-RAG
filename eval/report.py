@@ -7,8 +7,9 @@ from typing import Any, NamedTuple
 
 from eval.golden import RESULTS_DIR
 from eval.metrics import FIXED_CHUNK_MODES
+from rag.constants import BASIC, HYBRID
 
-MODE_NAMES = {"basic": "A basic", "hybrid": "B hybrid"}
+MODE_NAMES = {BASIC: "A basic", HYBRID: "B hybrid"}  # one entry per `rag.constants.MODES`
 SMALL_SAMPLE = 10  # a rate computed from fewer cases than this is an anecdote
 MISSING = "-"
 NOT_AVAILABLE = "n/a"
