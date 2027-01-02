@@ -49,11 +49,16 @@ routes:
     - wfs-returns-overview
     - wfs-returns-reimbursement-disputes
     - appeal-dispute-decision
+  selling_requirements:
+    - selling-privileges
+    - marketplace-terms-of-use
+    - prohibited-products-overview
   other: []  # always a human: never routed
 
 # Documents that exist only in the synthetic scope (never mixed with real ones). The family is
 # added to the issue types listed here when the case's scope is `synthetic`. ASSUMPTION: an
-# agreement is relevant to these five issue types and not to prohibited_products.
+# agreement is relevant to these six issue types (selling_requirements included: an agreement
+# is a kind of terms of use) and not to prohibited_products.
 synthetic:
   family: acme-seller-agreement
   issue_types:
@@ -62,3 +67,4 @@ synthetic:
     - performance_standards
     - fees
     - returns_disputes
+    - selling_requirements

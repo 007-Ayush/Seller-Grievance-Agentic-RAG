@@ -7,7 +7,7 @@ only as good as these labels, so the owner reviews them once, here.
 Per case the tool shows the question, the expected documents (so you can judge the topic), the
 current label and whether it was already reviewed. Keys:
 
-    Enter  accept the current label        1-7  set that class (the numbers are listed)
+    Enter  accept the current label        1-8  set that class (the numbers are listed)
     s      skip (stays unreviewed)         b    back to the previous case
     ?      show the class definitions      q    quit (nothing is lost)
 
@@ -67,7 +67,7 @@ HOLDOUT2_REFUSAL = (
     "error: holdout2 stays untouched until the final evaluation (plan.md, section 11): "
     "its cases are not shown, counted or relabelled by this tool."
 )
-PROMPT = "[Enter]=accept  1-7=set class  s=skip  b=back  ?=definitions  q=quit > "
+PROMPT = "[Enter]=accept  1-8=set class  s=skip  b=back  ?=definitions  q=quit > "
 
 
 @dataclass

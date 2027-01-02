@@ -138,7 +138,9 @@ S1 makes `route` real and measures, with no LLM, whether routing can help at all
 The routing rules (`route`, in this order): unknown or `other` gives no families (nothing to restrict);
 `widened` gives every family of the scope; otherwise the issue type's families, minus `wfs-*` when
 `fulfilment_type` is `seller_fulfilled`; in the `synthetic` scope the agreement family is added for the
-issue types listed in the yaml (an assumption, see the docstring). Empty families mean "do not
+issue types listed in the yaml (an assumption, see the docstring).
+There are 8 classes; `selling_requirements` (account setup and approval, selling privileges, terms of
+use) was added before S2 because such questions had no class and `other` always goes to a human. Empty families mean "do not
 restrict the search", never "find nothing". Changing `routing.yaml` needs no code change; the tests
 check that every family exists in the manifest (`data/cache/manifest.json`, made by
 `uv run python -m rag.corpus manifest`) and that every real family is reachable.
@@ -148,7 +150,7 @@ check that every family exists in the manifest (`data/cache/manifest.json`, made
 The labels were guessed from document names. Confirm or fix each one:
 
 ```sh
-uv run python -m eval.review_labels --split dev              # Enter = accept, 1-7 = set, s skip, b back, ? help, q quit
+uv run python -m eval.review_labels --split dev              # Enter = accept, 1-8 = set, s skip, b back, ? help, q quit
 uv run python -m eval.review_labels --stats                  # progress per split (holdout2 is never shown)
 uv run python -m eval.review_labels --split dev --propose    # also shows a model's second opinion (local Ollama)
 uv run python -m eval.review_labels --split dev --redo       # revisit reviewed cases

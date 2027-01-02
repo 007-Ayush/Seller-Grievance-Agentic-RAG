@@ -1,6 +1,6 @@
 """A second opinion on a case's issue type, for the label-review tool (`--propose`).
 
-ONE temperature-0 call per case, JSON constrained to the seven classes, through the LLM provider
+ONE temperature-0 call per case, JSON constrained to the issue classes, through the LLM provider
 the rest of the project uses (`rag.generation.get_llm`). That provider is wrapped in the reply
 cache, so asking again for the same question costs nothing: the cache key already contains the
 prompt, the schema and the temperature. The model sees only the QUESTION (never the expected

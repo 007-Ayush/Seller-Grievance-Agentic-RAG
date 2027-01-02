@@ -20,6 +20,7 @@ PERFORMANCE_STANDARDS = "performance_standards"
 PROHIBITED_PRODUCTS = "prohibited_products"
 FEES = "fees"
 RETURNS_DISPUTES = "returns_disputes"
+SELLING_REQUIREMENTS = "selling_requirements"
 OTHER = "other"
 ISSUE_TYPES = (
     SUSPENSION_TERMINATION,
@@ -28,6 +29,7 @@ ISSUE_TYPES = (
     PROHIBITED_PRODUCTS,
     FEES,
     RETURNS_DISPUTES,
+    SELLING_REQUIREMENTS,
     OTHER,
 )
 
@@ -52,12 +54,19 @@ ISSUE_TYPE_DESCRIPTIONS = {
     ),
     PROHIBITED_PRODUCTS: (
         "Whether a product or product category may be sold: prohibited, restricted or "
-        "recalled items and the rules for them."
+        "recalled items and the rules for them. (How to get APPROVED to sell in a category is "
+        "selling_requirements.)"
     ),
     FEES: "Referral fees, fee schedules and the cost of fulfilment services.",
     RETURNS_DISPUTES: (
         "Customer returns and return policies, and disputing a return charge or "
         "reimbursement (seller-fulfilled or WFS)."
+    ),
+    SELLING_REQUIREMENTS: (
+        "Requirements to become or stay eligible to sell: account setup and approval, selling "
+        "privileges in restricted categories, marketplace terms of use and seller conduct rules. "
+        "(Whether a PRODUCT may be sold is prohibited_products; this is how to get approved or "
+        "what the seller must agree to.)"
     ),
     OTHER: (
         "Anything else: not about the marketplace seller policies above, too vague to place, or "

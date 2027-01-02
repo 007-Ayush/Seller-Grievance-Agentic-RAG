@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from rag.agents.constants import ISSUE_TYPES  # the one definition of the classes
+
 EVAL_DIR = Path(__file__).parent
 GOLDEN_PATH = EVAL_DIR / "golden.jsonl"
 LOCAL_PATH = EVAL_DIR / "golden_local.jsonl"
@@ -22,15 +24,6 @@ RESULTS_DIR = EVAL_DIR / "results"
 
 ANSWER, PARTIAL, ABSTAIN, HUMAN = "answer", "partial", "abstain", "human"
 OUTCOMES = (ANSWER, PARTIAL, ABSTAIN, HUMAN)
-ISSUE_TYPES = (
-    "suspension_termination",
-    "appeal",
-    "performance_standards",
-    "prohibited_products",
-    "fees",
-    "returns_disputes",
-    "other",
-)
 SOURCES = ("seed", "llm_draft")
 # Who vouches for a reviewed `expected_issue_type` (the `issue_type_source` field):
 # a person; the deterministic rule "abstain/human cases are class `other`"; or the model's
@@ -63,6 +56,9 @@ _ISSUE_KEYWORDS = (
     ("fee", "fees"),
     ("return", "returns_disputes"),
     ("dispute", "returns_disputes"),
+    # Appended last so no earlier guess changes: these documents used to fall through to `other`.
+    ("selling-privileges", "selling_requirements"),
+    ("marketplace-terms-of-use", "selling_requirements"),
 )
 
 

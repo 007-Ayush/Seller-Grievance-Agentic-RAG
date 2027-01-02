@@ -1,5 +1,7 @@
 # Step 5: Agent v1 (LangGraph): Design Walkthrough
 
+Change log: 2026-12-31 added class selling_requirements (dev cases about selling privileges and terms of use had no class and would have been handed to a human).
+
 > **Status:** design for review. No Step 5 code exists yet (`rag/agents/` is empty, `langgraph` is not installed).
 > **Why this file looks different:** the previous full plan (goal, corpus, chunking, confidence maths, eval, all steps) is archived at `docs/archive/plan-full-before-step5.md`. This document covers **only Step 5**, written as a learning walkthrough. We will fold it back into a full plan later.
 > **Disclaimer:** POC built on public seller-policy documents. Decision support only. Not legal advice.
@@ -184,6 +186,7 @@ prohibited_products:    [prohibited-products-overview, prohibited-alcohol, prohi
 fees:                   [referral-fees-contract-categories, wfs-fees, wfs-returns-reimbursement-disputes]
 returns_disputes:       [seller-fulfilled-returns, dispute-customer-return, wfs-returns-overview,
                          wfs-returns-reimbursement-disputes, appeal-dispute-decision]
+selling_requirements:   [selling-privileges, marketplace-terms-of-use, prohibited-products-overview]
 other:                  []        # always a human
 ```
 
@@ -223,7 +226,7 @@ S1 status: built, E1 pending reviewed labels
 
 ### S2. `classify` and c1 (about 1.5 days)
 
-**What:** one structured LLM call that outputs `issue_type` (enum of the 7 classes), the three disambiguating attributes, urgency and a short list of missing facts. Run **K sampled calls at temperature 0.7 (cache bypassed)** to measure agreement, plus **one temperature-0 call** that gives the final label.
+**What:** one structured LLM call that outputs `issue_type` (enum of the 8 classes), the three disambiguating attributes, urgency and a short list of missing facts. Run **K sampled calls at temperature 0.7 (cache bypassed)** to measure agreement, plus **one temperature-0 call** that gives the final label.
 **c1 (from the old plan):** `0.5*p_top + 0.5*agreement` when token log-probs are available, otherwise `c1 = agreement`. If the top-two margin is under 0.2 then `c1 = min(c1, 0.89)`. Class `other` gives `c1 = 0`. We first **check whether our Ollama version returns log-probs**; if not, c1 is the vote share and the plan says so.
 **Build:** `rag/agents/prompts/classify_v1.md` (generic examples only, with the appeal-versus-dispute trap), the JSON schema, `classify` function, c1 maths in a pure function.
 **Cost to measure, not guess:** K+1 short calls per case. We record per-call latency in the trace and decide K from data.

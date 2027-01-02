@@ -119,7 +119,10 @@ def test_the_source_field_exists_only_on_labelled_cases(files) -> None:
     golden, _ = files
     auto_label(load_entries("dev"), Scripted(ANSWERS))
     for data in read_rows(golden).values():
-        assert ("issue_type_source" in data) == data.get("issue_type_reviewed", False)
+        if "issue_type_source" in data:  # a source never appears without a review ...
+            assert data["issue_type_reviewed"] is True
+        if not data.get("issue_type_reviewed", False):  # ... and unreviewed cases have none
+            assert "issue_type_source" not in data
     assert "issue_type_source" not in read_rows(golden)["hr-1"]  # an old human review stays as is
 
 

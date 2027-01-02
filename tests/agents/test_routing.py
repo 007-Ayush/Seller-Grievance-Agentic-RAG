@@ -24,11 +24,15 @@ MINI: dict[str, Any] = {
         "prohibited_products": ["pp"],
         "fees": ["f", "wfs-fee"],
         "returns_disputes": ["r"],
+        "selling_requirements": ["sr"],
         "other": [],
     },
-    "synthetic": {"family": "syn", "issue_types": ["suspension_termination", "fees"]},
+    "synthetic": {
+        "family": "syn",
+        "issue_types": ["suspension_termination", "fees", "selling_requirements"],
+    },
 }
-ALL_REAL = ("s1", "wfs-x", "s2", "ap", "p", "pp", "f", "wfs-fee", "r")
+ALL_REAL = ("s1", "wfs-x", "s2", "ap", "p", "pp", "f", "wfs-fee", "r", "sr")
 
 
 def mini_route(*args: Any, **kwargs: Any) -> RouteDecision:
@@ -55,6 +59,8 @@ SUSPENSION = ("s1", "wfs-x", "s2")
         ("fees", "real", SELLER, False, ("f",), False),
         ("suspension_termination", "synthetic", None, False, (*SUSPENSION, "syn"), False),
         ("appeal", "synthetic", None, False, ("ap",), False),  # not listed: no agreement added
+        ("selling_requirements", "real", None, False, ("sr",), False),
+        ("selling_requirements", "synthetic", None, False, ("sr", "syn"), False),
         ("suspension_termination", "synthetic", SELLER, False, ("s1", "s2", "syn"), False),
         ("suspension_termination", "real", None, True, ALL_REAL, True),  # widened: whole scope
         ("appeal", "real", SELLER, True, ALL_REAL, True),
@@ -113,7 +119,7 @@ def test_malformed_routing_is_rejected(change, message) -> None:
 
 
 def test_unknown_corpus_families_are_reported_by_name() -> None:
-    corpus = {"s1", "s2", "wfs-x", "ap", "p", "pp", "f", "wfs-fee", "syn"}  # no "r"
+    corpus = {"s1", "s2", "wfs-x", "ap", "p", "pp", "f", "wfs-fee", "sr", "syn"}  # no "r"
     with pytest.raises(RoutingError, match=r"\['r'\]"):
         parse_routing(MINI, corpus)
     parse_routing(MINI, corpus | {"r"})

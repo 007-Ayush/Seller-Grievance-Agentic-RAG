@@ -159,8 +159,9 @@ def route(
     4. In the `synthetic` scope the synthetic agreement family is added for the issue types
        listed under `synthetic.issue_types` in the yaml (the loader guarantees the real routes
        never contain it, so the `real` scope never sees it). ASSUMPTION (owner to confirm): an
-       agreement is relevant to suspension_termination, appeal, performance_standards, fees and
-       returns_disputes, and not to prohibited_products.
+       agreement is relevant to suspension_termination, appeal, performance_standards, fees,
+       returns_disputes and selling_requirements (an agreement is a kind of terms of use), and
+       not to prohibited_products.
     """
     if scope not in DOC_SCOPES:
         raise ValueError(f"scope must be one of {DOC_SCOPES}, got {scope!r}")

@@ -21,7 +21,7 @@ from eval import (
 from eval import run as eval_run
 from eval.golden import HOLDOUT2, READ_ONLY_SKIP, parse_case
 from eval.run import _case_counts, skipped_splits
-from tests.eval.test_review_labels import PRIVATE, files, read_rows, row, type_keys  # noqa: F401
+from tests.eval.test_review_labels import PRIVATE, files, row, type_keys  # noqa: F401
 
 BROKEN_FINAL = f'{{"id": "final-bad", "split": "holdout2", "question": "{PRIVATE}" oops\n'
 
@@ -139,7 +139,8 @@ def test_a_decision_leaves_every_other_line_byte_identical(files, monkeypatch) -
     after = local.read_bytes().splitlines(keepends=True)
     changed = [i for i, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
     assert len(before) == len(after) and changed == [0]  # only the line of loc-d2
-    assert read_rows(local)["loc-d2"]["issue_type_reviewed"] is True
+    # (read_rows would choke on the deliberately broken row, so parse the one line by hand)
+    assert json.loads(after[0])["issue_type_reviewed"] is True
     assert BROKEN_FINAL.encode() in local.read_bytes() and odd in local.read_bytes()
 
 

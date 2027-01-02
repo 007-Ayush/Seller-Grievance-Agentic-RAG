@@ -90,11 +90,23 @@ def test_accept_keeps_the_label_and_marks_only_reviewed_cases(files, monkeypatch
 
 def test_number_keys_set_the_class(files, monkeypatch) -> None:
     golden, local = files
-    type_keys(monkeypatch, "3", "7", "1")
+    other_key = str(ISSUE_TYPES.index("other") + 1)  # the last number, whatever the class count
+    type_keys(monkeypatch, "3", other_key, "1")
     run()
     assert read_rows(golden)["seed-d1"]["expected_issue_type"] == ISSUE_TYPES[2]
     assert read_rows(local)["loc-d2"]["expected_issue_type"] == "other"
     assert read_rows(local)["loc-d3"]["expected_issue_type"] == ISSUE_TYPES[0]
+
+
+def test_the_eighth_class_has_keys_7_and_other_is_8() -> None:
+    assert ISSUE_TYPES[6:] == ("selling_requirements", "other")
+    assert len(ISSUE_TYPES) == 8
+
+
+def test_documents_about_selling_requirements_are_guessed_as_that_class() -> None:
+    assert guess_issue_type("guide__selling-privileges__2026-01-01") == "selling_requirements"
+    assert guess_issue_type("terms__marketplace-terms-of-use__2024-01-01") == "selling_requirements"
+    assert guess_issue_type("appeal-dispute-decision") == "appeal"  # earlier rules win, as before
 
 
 def test_skip_leaves_a_case_unreviewed_and_unchanged(files, monkeypatch) -> None:
